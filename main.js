@@ -1,4 +1,4 @@
-/* Combat+ Sounds — sound effects for Combat+ for Atlas VTT (unofficial add-on).
+/* Combat+ VFX — sound effects and Atlas' 3D dice for Combat+ for Atlas VTT (unofficial add-on).
  *
  * Every time Combat+ casts something (an area, a bolt, an effect on a creature, an attack with an animation) this
  * plays a sound for the same element Combat+ used for the animation: fire, cold, lightning, thunder, acid, poison,
@@ -16,7 +16,7 @@
  * It never changes Combat+: it wraps its cast() method and puts it back when disabled. */
 const { Plugin, PluginSettingTab, Setting, Notice, TFolder, TFile, requestUrl, normalizePath } = require("obsidian");
 
-const REPO = "Hibrid00/combat-plus-sounds";
+const REPO = "Hibrid00/combat-plus-vfx";
 let LANG = "en";
 function detectLang(pref) {
   if (pref === "en" || pref === "es") return pref;
@@ -42,7 +42,7 @@ const LABEL = {
 };
 const label = (k) => L(LABEL[k][0], LABEL[k][1]);
 const FALLBACK = { heavy: "weapon", light: "weapon", unarmed: "heavy", acid: "poison", poison: "acid", thunder: "lightning", explosion: "fire", darkness: "necrotic", buff: "healing", water: "acid", nature: "earth" };
-const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "" };
+const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "", dice3d: true, diceGap: 900 };
 const AUDIO_EXT = /\.(mp3|ogg|opus|wav|m4a|webm|flac)$/i;
 
 /* ── an effect's element: the JB2A file Combat+ picked, then its name, then its colour ── */
@@ -276,17 +276,152 @@ class Synth {
 }
 
 
+/* ── Atlas' 3D dice for Combat+'s rolls ──
+ * Combat+ rolls its dice itself and shows only the result on its card. While Combat+ rolls, the random numbers it
+ * draws are recorded; then the same rolls are shown with Atlas' animated dice, which give the same faces and totals. */
+const DICE_RE = /(\d+)d(\d+)/g;
+function diceTermsOf(text) {
+  const out = [];
+  for (const m of String(text ?? "").matchAll(DICE_RE)) out.push({ count: Number(m[1]), sides: Number(m[2]) });
+  return out;
+}
+const lastNumbers = (text) => (String(text ?? "").split(":").pop().match(/-?\d+/g) ?? []).map(Number);
+const signed = (n) => (n ? (n > 0 ? `+${n}` : `${n}`) : "");
+class DiceMirror {
+  constructor(plugin) { this.plugin = plugin; this.rec = null; this.origRV = null; }
+  /** Records Combat+'s random numbers (it draws them one at a time with crypto.getRandomValues). */
+  start() {
+    const c = window.crypto;
+    if (!c?.getRandomValues) return null;
+    const rec = [];
+    if (!this.origRV) {
+      const orig = c.getRandomValues;
+      this.origRV = orig;
+      const self = this;
+      c.getRandomValues = function (a) {
+        const r = orig.call(c, a);
+        if (self.rec && a instanceof Uint32Array && a.length === 1) self.rec.push(a[0] / 2 ** 32);
+        return r;
+      };
+    }
+    this.rec = rec;
+    return rec;
+  }
+  stop() {
+    this.rec = null;
+    if (this.origRV) { try { window.crypto.getRandomValues = this.origRV; delete window.crypto.getRandomValues; } catch (e) {} this.origRV = null; }
+  }
+  /** The rolls of one Combat+ card, in the order Combat+ made them, as Atlas rolls with forced faces. */
+  plan(card, floats) {
+    const roll = card?.roll, spec = card?.spec;
+    if (!roll?.rows) return [];
+    let i = 0, ok = true;
+    const take = (count, sides) => {
+      const faces = [];
+      for (let k = 0; k < count; k++) {
+        const f = floats[i++];
+        if (f === undefined) { ok = false; faces.push(Math.ceil(sides / 2)); continue; }
+        faces.push(Math.min(sides, Math.floor(f * sides) + 1));
+      }
+      return faces;
+    };
+    const plainText = String(roll.damageText ?? "").split(":")[0];
+    const terms = diceTermsOf(plainText);
+    const hurtTerms = spec?.hurt && terms.length ? [{ count: terms[0].count, sides: Number(/d(\d+)/.exec(spec.hurt.dice ?? "")?.[1] ?? 12) }, ...terms.slice(1)] : null;
+    const out = [];
+    const dmgRoll = (ts, faces, total, label, who) => {
+      if (!ts.length) return null;
+      const sum = faces.reduce((a, b) => a + b, 0);
+      const flat = typeof total === "number" ? total - sum : 0;
+      return { formula: ts.map((t) => `${t.n}d${t.sides}`).join("+") + signed(flat), faces, label, who };
+    };
+    const name = card.name ?? "Combat+";
+    if (spec?.kind === "attack") {
+      for (const r of roll.rows) {
+        if (!Array.isArray(r.d20)) continue;
+        const d = take(r.d20.length, 20);
+        if (d.join() !== r.d20.join()) ok = false;
+        const edge = r.d20.length > 1 ? (r.kept === Math.max(...r.d20) && card.edge !== "disadvantage" ? "kh1" : "kl1") : "";
+        out.push({ formula: `${r.d20.length}d20${edge}${signed(r.bonus ?? 0)}`, faces: r.d20, label: `${name} → ${r.name}`, who: card.by, attack: true });
+        const crit = r.outcome === "crit";
+        const ts = (hurtTerms && r.hurt ? hurtTerms : terms).map((t) => ({ n: t.count * (crit ? 2 : 1), sides: t.sides }));
+        const faces = ts.flatMap((t) => take(t.n, t.sides));
+        const hits = r.outcome === "crit" || r.outcome === "hit" || r.outcome === "unknown";
+        if (hits && ok) { const x = dmgRoll(ts, faces, r.rolled, `${name} · ${L("damage", "daño")} → ${r.name}${crit ? " (crit)" : ""}`, card.by); if (x) out.push(x); }
+      }
+      return out;
+    }
+    if (spec?.kind === "save") {
+      const ts = terms.map((t) => ({ n: t.count, sides: t.sides }));
+      const faces = ts.flatMap((t) => take(t.n, t.sides));
+      if (hurtTerms) hurtTerms.forEach((t) => take(t.count, t.sides));
+      const totals = lastNumbers(roll.damageText);
+      const total = String(roll.damageText ?? "").includes(":") ? totals.reduce((a, b) => a + b, 0) : undefined;
+      const dmg = dmgRoll(ts, faces, total, `${name} · ${L("damage", "daño")}`, card.by);
+      if (dmg) out.push(dmg);
+      for (const r of roll.rows) {
+        if (!Array.isArray(r.d20)) continue;
+        const d = take(r.d20.length, 20);
+        if (d.join() !== r.d20.join()) ok = false;
+        const edge = r.d20.length > 1 ? (r.kept === Math.max(...r.d20) ? "kh1" : "kl1") : "";
+        out.push({ formula: `${r.d20.length}d20${edge}${signed(r.bonus ?? 0)}`, faces: r.d20, label: `${r.name} · ${L("save", "salvación")} (${name})`, who: r.id });
+      }
+      return ok ? out : out.filter((x) => x.faces === undefined || /d20/.test(x.formula));
+    }
+    // healing and plain damage: one roll, the total after the colon
+    const ts = terms.slice(0, spec?.kind === "heal" ? 1 : terms.length).map((t) => ({ n: t.count, sides: t.sides }));
+    const faces = ts.flatMap((t) => take(t.n, t.sides));
+    const nums = lastNumbers(roll.damageText);
+    const total = spec?.kind === "heal" ? nums.at(-1) : nums.reduce((a, b) => a + b, 0);
+    const x = dmgRoll(ts, faces, total, `${name} · ${spec?.kind === "heal" ? L("healing", "curación") : L("damage", "daño")}`, card.by);
+    return ok && x ? [x] : [];
+  }
+  /** Shows the planned rolls with Atlas' dice, one after another. */
+  show(tab, rolls) {
+    const tool = (() => { try { return tab?.view?.serviceManager?.getToolController?.()?.getDiceTool?.(); } catch (e) { return null; } })();
+    if (!tool?.rollDice || !tool.inputs) return;
+    const gap = Math.max(0, Number(this.plugin.settings.diceGap ?? 900));
+    rolls.forEach((r, n) => window.setTimeout(() => this.one(tab, tool, r), n * gap));
+  }
+  one(tab, tool, r) {
+    const queue = [];
+    // faces → the random numbers that give them (Atlas: floor(random × sides) + 1)
+    for (const t of r.formula.matchAll(DICE_RE)) {
+      const sides = Number(t[2]), count = Number(t[1]);
+      for (let k = 0; k < count; k++) queue.push(sides);
+    }
+    let fi = 0;
+    const nums = queue.map((sides) => { const f = r.faces[fi++] ?? Math.ceil(sides / 2); return (f - 0.5) / sides; });
+    const tok = r.who ? tab.store?.getState?.()?.objects?.tokens?.[r.who] : null;
+    const src = { type: "statblock", cpvfx: true, acc: true, tokenId: r.who, statblockPath: tok?.statblockPath, tokenName: tok?.name, tokenImagePath: tok?.imagePath, abilityName: r.label };
+    const orig = tool.inputs.random;
+    tool.inputs.random = () => (nums.length ? nums.shift() : Math.random());
+    try {
+      let res = tool.rollDice(r.formula, src);
+      if (!res && /k[hl]1/.test(r.formula)) {
+        // no keep-highest in this Atlas: roll the kept die alone
+        nums.length = 0;
+        const kept = r.formula.includes("kh1") ? Math.max(...r.faces) : Math.min(...r.faces);
+        nums.push((kept - 0.5) / 20);
+        res = tool.rollDice(r.formula.replace(/^\d+d20k[hl]1/, "1d20"), src);
+      }
+    } catch (e) { console.warn("Combat+ VFX: couldn't show the dice", e); }
+    finally { tool.inputs.random = orig; }
+  }
+}
+
 module.exports = class CombatPlusSounds extends Plugin {
   async onload() {
     this.settings = Object.assign({}, DEFAULTS, await this.loadData());
     LANG = detectLang(this.settings.language);
     this.synth = new Synth();
+    this.dice = new DiceMirror(this);
     this.heard = new Map();
     this.buffers = new Map(); // path → AudioBuffer
     this.addSettingTab(new SoundsTab(this.app, this));
     this.addCommand({ id: "toggle", name: L("Turn sounds on or off", "Activar o desactivar los sonidos"), callback: async () => {
       this.settings.enabled = !this.settings.enabled; await this.save();
-      new Notice(`Combat+ Sounds: ${this.settings.enabled ? L("on", "activados") : L("off", "desactivados")}.`);
+      new Notice(`Combat+ VFX: ${this.settings.enabled ? L("on", "activados") : L("off", "desactivados")}.`);
     } });
     this.addCommand({ id: "download-pack", name: L("Download the sound pack", "Descargar el pack de sonidos"), callback: () => void this.downloadPack(true) });
     this.app.workspace.onLayoutReady(async () => {
@@ -300,7 +435,7 @@ module.exports = class CombatPlusSounds extends Plugin {
     this.registerEvent(this.app.vault.on("modify", touched));
     this.registerEvent(this.app.vault.on("rename", touched));
   }
-  onunload() { this.unhook(); this.synth.close(); }
+  onunload() { this.unhook(); this.dice.stop(); this.synth.close(); }
   save() { return this.saveData(this.settings); }
 
   /* ── the free sound pack, from this version's tag on GitHub ── */
@@ -319,11 +454,11 @@ module.exports = class CombatPlusSounds extends Plugin {
         got++;
       }
       this.settings.packVersion = this.manifest.version; await this.save();
-      if (got || manual) new Notice(L(`Combat+ Sounds: ${got} sounds downloaded to “${folder}”${kept ? ` (${kept} already there)` : ""}.`, `Combat+ Sounds: ${got} sonidos descargados en «${folder}»${kept ? ` (${kept} ya estaban)` : ""}.`));
+      if (got || manual) new Notice(L(`Combat+ VFX: ${got} sounds downloaded to “${folder}”${kept ? ` (${kept} already there)` : ""}.`, `Combat+ VFX: ${got} sonidos descargados en «${folder}»${kept ? ` (${kept} ya estaban)` : ""}.`));
       void this.preload();
     } catch (err) {
-      console.warn("Combat+ Sounds:", err);
-      if (manual) new Notice(L("Combat+ Sounds: couldn't download the sound pack. Synthesised sounds will be used.", "Combat+ Sounds: no se pudo descargar el pack. Se usarán los sonidos sintetizados."));
+      console.warn("Combat+ VFX:", err);
+      if (manual) new Notice(L("Combat+ VFX: couldn't download the sound pack. Synthesised sounds will be used.", "Combat+ VFX: no se pudo descargar el pack. Se usarán los sonidos sintetizados."));
     }
   }
 
@@ -331,12 +466,30 @@ module.exports = class CombatPlusSounds extends Plugin {
   hook() {
     const cp = this.app.plugins?.plugins?.["atlas-spell-effects"];
     if (!cp || typeof cp.cast !== "function") return;
-    if (this.target === cp && cp.cast.__cpsWrapped) return;
+    if (this.target === cp && cp.cast.__cpsWrapped && (typeof cp.rollOnNow !== "function" || cp.rollOnNow.__cpsWrapped)) return;
     this.unhook();
     const orig = cp.cast, self = this;
+    if (typeof cp.rollOnNow === "function") {
+      const origRoll = cp.rollOnNow;
+      const rollWrapped = async function (t, id, name, spec, ids, by, edge) {
+        const rec = self.settings.dice3d ? self.dice.start() : null;
+        let roll;
+        try { roll = await origRoll.apply(this, arguments); }
+        finally { if (rec) self.dice.stop(); }
+        if (rec && roll) {
+          try {
+            const card = this.settings?.caught?.find?.((x) => x.id === id) ?? { roll, spec, name, by, edge };
+            self.dice.show(t, self.dice.plan(card, rec));
+          } catch (err) { console.warn("Combat+ VFX: dice", err); }
+        }
+        return roll;
+      };
+      rollWrapped.__cpsWrapped = true; rollWrapped.__cpsOrig = origRoll;
+      cp.rollOnNow = rollWrapped;
+    }
     const wrapped = function (e) {
       let wait = 0;
-      try { wait = self.onCast(e); } catch (err) { console.warn("Combat+ Sounds:", err); }
+      try { wait = self.onCast(e); } catch (err) { console.warn("Combat+ VFX:", err); }
       if (wait > 0) { window.setTimeout(() => { try { orig.call(this, e); } catch (err) { console.error(err); } }, wait); return; }
       return orig.apply(this, arguments);
     };
@@ -346,6 +499,7 @@ module.exports = class CombatPlusSounds extends Plugin {
   unhook() {
     const cp = this.target;
     if (cp && cp.cast?.__cpsWrapped) cp.cast = cp.cast.__cpsOrig;
+    if (cp && cp.rollOnNow?.__cpsWrapped) { if (cp.rollOnNow.__cpsOrig === Object.getPrototypeOf(cp).rollOnNow) delete cp.rollOnNow; else cp.rollOnNow = cp.rollOnNow.__cpsOrig; }
     this.target = null;
   }
 
@@ -386,7 +540,7 @@ module.exports = class CombatPlusSounds extends Plugin {
     for (const f of folder.children) {
       if (!(f instanceof TFile) || !AUDIO_EXT.test(f.name) || this.buffers.has(f.path)) continue;
       try { this.buffers.set(f.path, await ctx.decodeAudioData(await this.app.vault.readBinary(f))); }
-      catch (err) { console.warn("Combat+ Sounds: couldn't read", f.path, err); }
+      catch (err) { console.warn("Combat+ VFX: couldn't read", f.path, err); }
     }
   }
   /** Plays a file in `at` seconds. Returns its length (0 if it isn't loaded yet). */
@@ -434,11 +588,18 @@ class SoundsTab extends PluginSettingTab {
     const { containerEl: el } = this, p = this.plugin, s = p.settings;
     el.empty();
     el.createEl("p", { text: L(
-      "Plays a sound every time Combat+ casts a spell, an area or an attack with an animation. The element is the one Combat+ uses for the animation (fire, cold, lightning…).",
-      "Suena un efecto cada vez que Combat+ lanza un conjuro, un área o un ataque con animación. El elemento es el mismo que usa Combat+ para la animación (fuego, frío, rayo…).") });
+      "Plays a sound every time Combat+ casts a spell, an area or an attack with an animation, and shows Combat+'s rolls with Atlas' 3D dice.",
+      "Suena un efecto cada vez que Combat+ lanza un conjuro, un área o un ataque con animación, y enseña las tiradas de Combat+ con los dados 3D de Atlas.") });
     if (!p.app.plugins?.plugins?.["atlas-spell-effects"]) el.createEl("p", { cls: "mod-warning", text: L("Combat+ for Atlas VTT isn't enabled: there's nothing to play sounds for yet.", "Combat+ for Atlas VTT no está activado: todavía no hay nada a lo que poner sonido.") });
     const save = () => p.save();
     new Setting(el).setName(L("Language", "Idioma")).addDropdown((d) => d.addOption("auto", L("Same as Obsidian", "El de Obsidian")).addOption("en", "English").addOption("es", "Español").setValue(s.language).onChange(async (v) => { s.language = v; LANG = detectLang(v); await save(); this.display(); }));
+    el.createEl("h3", { text: L("Dice", "Dados") });
+    new Setting(el).setName(L("Show Combat+'s rolls with Atlas' dice", "Enseñar las tiradas de Combat+ con los dados de Atlas"))
+      .setDesc(L("The attack, the damage and each save roll on screen with Atlas' 3D dice, with the same results Combat+ rolled. They also go to Atlas' dice log.", "El ataque, el daño y cada salvación se tiran en pantalla con los dados 3D de Atlas, con los mismos resultados que sacó Combat+. También quedan en el registro de dados de Atlas."))
+      .addToggle((t) => t.setValue(s.dice3d).onChange(async (v) => { s.dice3d = v; await save(); }));
+    new Setting(el).setName(L("Time between rolls (ms)", "Tiempo entre tiradas (ms)")).setDesc(L("When a roll has several dice throws (attack, then damage).", "Cuando hay varias tiradas seguidas (ataque y luego daño)."))
+      .addText((t) => t.setValue(String(s.diceGap)).onChange(async (v) => { const n = Number(v); if (Number.isFinite(n) && n >= 0) { s.diceGap = n; await save(); } }));
+    el.createEl("h3", { text: L("Sounds", "Sonidos") });
     new Setting(el).setName(L("Sounds on", "Sonidos activados")).addToggle((t) => t.setValue(s.enabled).onChange(async (v) => { s.enabled = v; await save(); }));
     new Setting(el).setName(L("Volume", "Volumen")).addSlider((sl) => sl.setLimits(0, 1, 0.05).setValue(s.volume).setDynamicTooltip().onChange(async (v) => { s.volume = v; await save(); }));
     new Setting(el).setName(L("Sounds folder", "Carpeta de sonidos"))

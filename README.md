@@ -1,11 +1,12 @@
-# Combat+ Sounds
+# Combat+ VFX
 
-Sound effects for [Combat+ for Atlas VTT](https://github.com/dewwwwwws-stack) in Obsidian. Every time Combat+ casts something (an area, a Fire Bolt, an effect on a creature, an attack with an animation) a sound plays for the same element Combat+ picked for the animation.
+Effects for [Combat+ for Atlas VTT](https://github.com/dewwwwwws-stack) in Obsidian: Combat+'s rolls shown with Atlas' 3D dice, and sound for every spell and attack. Every time Combat+ casts something (an area, a Fire Bolt, an effect on a creature, an attack with an animation) a sound plays for the same element Combat+ picked for the animation.
 
-> **Unofficial add-on.** It isn't made by Combat+'s author. It needs Combat+ installed and enabled, and it never changes Combat+: it listens for its casts and adds sound. Disable it and Combat+ works exactly as before.
+> **Unofficial add-on.** It isn't made by Combat+'s author. It needs Combat+ installed and enabled, and it never changes Combat+: it listens for its casts and rolls and adds dice and sound. Disable it and Combat+ works exactly as before.
 
 ## What it does
 
+- **Atlas' 3D dice for Combat+'s rolls:** Combat+ rolls attacks, damage and saves on its own and only shows the result on its card. Combat+ VFX throws the same rolls with Atlas' animated dice, with exactly the faces and totals Combat+ rolled: the attack d20, then the damage on a hit; for an area, the damage and each creature's save. They also go to Atlas' dice log.
 - **Sound chains:** build-up → launch → impact. The bow is drawn, the animation starts as the arrow is shot, and the hit plays when it lands. A Fire Bolt charges, flies and bursts; a Fireball charges and explodes; a sword swings and clangs. The build-up holds the animation back a little (at most 0.9 s, adjustable, or turn it off).
 - **Elements, matched to Combat+'s animations:** fire, cold, lightning, thunder, acid, poison, necrotic, radiant, force, psychic, earth, water, wind and fog, nature and plants, darkness, explosions, healing, buffs and enchantments, shield, teleport, weapons (normal, heavy, light), unarmed hits and bows.
 - **Every JB2A animation Combat+ downloads has a sound:** the plugin reads the JB2A file Combat+ picked (Fireball, Entangle, Darkness, Gust of Wind, Moonbeam, markers, runes…), then the spell's name (English or Spanish), then the effect's colour.
@@ -19,10 +20,10 @@ Interface in English and Spanish (follows Obsidian's language).
 
 1. Install and enable **Combat+ for Atlas VTT**.
 2. Install **BRAT** from Obsidian's community plugins.
-3. BRAT → *Add beta plugin* → paste `https://github.com/Hibrid00/combat-plus-sounds`.
-4. Enable **Combat+ Sounds** in *Settings → Community plugins*. The sound pack downloads on its own.
+3. BRAT → *Add beta plugin* → paste `https://github.com/Hibrid00/combat-plus-vfx`.
+4. Enable **Combat+ VFX** in *Settings → Community plugins*. The sound pack downloads on its own.
 
-Manual install: copy `main.js` and `manifest.json` from the latest release to `<your vault>/.obsidian/plugins/combat-plus-sounds/`.
+Manual install: copy `main.js` and `manifest.json` from the latest release to `<your vault>/.obsidian/plugins/combat-plus-vfx/`.
 
 ## Notes
 
@@ -37,4 +38,4 @@ Code: MIT. Sounds: see [`sounds/CREDITS.md`](sounds/CREDITS.md).
 
 ### En español
 
-Pone sonido a Combat+ for Atlas VTT: cada conjuro, área o ataque con animación suena según su elemento (fuego, frío, rayo, agua, viento, plantas, oscuridad, explosiones, curación, arco, espada…; cada animación de JB2A tiene el suyo), con cadenas de preparación, lanzamiento e impacto. Descarga solo un pack de sonidos libres la primera vez, y puedes añadir los tuyos en la carpeta `Combat+ Sounds`. La interfaz sale en el idioma de Obsidian.
+Enseña las tiradas de Combat+ for Atlas VTT con los dados 3D de Atlas (ataque, daño y salvaciones, con los mismos resultados que sacó Combat+) y le pone sonido: cada conjuro, área o ataque con animación suena según su elemento (fuego, frío, rayo, agua, viento, plantas, oscuridad, explosiones, curación, arco, espada…; cada animación de JB2A tiene el suyo), con cadenas de preparación, lanzamiento e impacto. Descarga solo un pack de sonidos libres la primera vez, y puedes añadir los tuyos en la carpeta `Combat+ Sounds`. La interfaz sale en el idioma de Obsidian.
