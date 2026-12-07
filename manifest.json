@@ -1,9 +1,9 @@
 {
   "id": "combat-plus-sounds",
   "name": "Combat+ Sounds",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.4.0",
-  "description": "Sound effects for Combat+ for Atlas VTT: fire, cold, lightning, healing, bows and blades play with every spell, area and attack animation. Free sound pack included.",
+  "description": "Sound effects for Combat+ for Atlas VTT: every spell, area and attack animation plays a matching sound (fire, cold, lightning, water, wind, nature, darkness, explosions, healing, blades, bows…). Free sound pack included.",
   "author": "Hibrid00",
   "authorUrl": "https://github.com/Hibrid00",
   "isDesktopOnly": true

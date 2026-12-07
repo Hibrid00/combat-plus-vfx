@@ -26,40 +26,72 @@ function detectLang(pref) {
 }
 const L = (en, es) => (LANG === "es" ? es : en);
 
-const ELEMENTS = ["fire", "cold", "lightning", "thunder", "acid", "poison", "necrotic", "radiant", "force", "psychic", "earth", "healing", "shield", "teleport", "weapon", "heavy", "light", "arrow", "generic"];
+const ELEMENTS = ["fire", "cold", "lightning", "thunder", "acid", "poison", "necrotic", "radiant", "force", "psychic", "earth", "water", "wind", "nature", "darkness", "explosion", "healing", "buff", "shield", "teleport", "weapon", "heavy", "light", "unarmed", "arrow", "generic"];
 const LABEL = {
   fire: ["Fire", "Fuego"], cold: ["Cold", "Frío"], lightning: ["Lightning", "Rayo"], thunder: ["Thunder", "Trueno"],
   acid: ["Acid", "Ácido"], poison: ["Poison", "Veneno"], necrotic: ["Necrotic", "Necrótico"], radiant: ["Radiant", "Radiante"],
   force: ["Force / arcane", "Fuerza / arcano"], psychic: ["Psychic", "Psíquico"], earth: ["Earth", "Tierra"],
+  water: ["Water", "Agua"], wind: ["Wind / fog", "Viento / niebla"], nature: ["Nature / plants", "Naturaleza / plantas"],
+  darkness: ["Darkness / shadow", "Oscuridad / sombra"], explosion: ["Explosion", "Explosión"], buff: ["Buff / enchantment", "Mejora / encantamiento"],
   healing: ["Healing", "Curación"], shield: ["Shield / protection", "Escudo / protección"], teleport: ["Teleport", "Teletransporte"],
-  weapon: ["Weapon", "Arma"], heavy: ["Heavy weapon", "Arma pesada"], light: ["Light weapon", "Arma ligera"],
+  weapon: ["Weapon", "Arma"], heavy: ["Heavy weapon", "Arma pesada"], light: ["Light weapon", "Arma ligera"], unarmed: ["Unarmed / slam", "Sin armas / golpe"],
   arrow: ["Bow / projectile", "Arco / proyectil"], generic: ["Generic", "Genérico"],
 };
 const label = (k) => L(LABEL[k][0], LABEL[k][1]);
-const FALLBACK = { heavy: "weapon", light: "weapon", acid: "poison", poison: "acid", thunder: "lightning" };
+const FALLBACK = { heavy: "weapon", light: "weapon", unarmed: "heavy", acid: "poison", poison: "acid", thunder: "lightning", explosion: "fire", darkness: "necrotic", buff: "healing", water: "acid", nature: "earth" };
 const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "" };
 const AUDIO_EXT = /\.(mp3|ogg|opus|wav|m4a|webm|flac)$/i;
 
 /* ── an effect's element: the JB2A file Combat+ picked, then its name, then its colour ── */
+// JB2A animations named after a spell or a thing, matched on the file path first.
+const JB2A = [
+  [/Arms_?Of_?Hadar|\/Darkness\/|Black_?Tentacles|BlackHole|Annihilation|\/Bats/i, "darkness"],
+  [/Entangle|\/Web\/|\/Nature\/|PlantGrowth|VineNature|SwirlingLeaves/i, "nature"],
+  [/Gust_?Of_?Wind|Wind_?Wall|Whirlwind|\/Wind\/|Fog_?Cloud|\/Fog\/|\/Smoke\/|Feathers/i, "wind"],
+  [/Grease|\/Liquid\/|Water/i, "water"],
+  [/Ray_?Of_?Frost|Sleet_?Storm|Cone_?Of_?Cold|Snowflake/i, "cold"],
+  [/Sacred_?Flame|Moonbeam/i, "radiant"],
+  [/Flaming_?Sphere|\/Lava\//i, "fire"],
+  [/Fireworks|\/Explosion\/|Shrapnel|Muzzle_?Flash|FractureFlask/i, "explosion"],
+  [/Disintegrate|Wall_?Of_?Force|Arcane_?Hand/i, "force"],
+  [/Antilife|Abjuration/i, "shield"],
+  [/Toll_?The_?Dead|Necromancy/i, "necrotic"],
+  [/Unarmed|AttackFist/i, "unarmed"],
+  [/Sneak_?Attack|Cloud_?Of_?Daggers|Bite|Claw|Pincer/i, "light"],
+  [/\/Portals\//i, "teleport"],
+  [/Asteroid/i, "earth"],
+  [/DizzyStars|Horror|Fear/i, "psychic"],
+  [/Bless|Bardic|Hunters_?Mark|Detect_?Magic|\/Sleep\/|Dancing_?Lights|Fireflies|Butterflies|Fairies|Music|Twinkling|MarkerHeart/i, "buff"],
+];
+// JB2A families with no element of their own: markers, runes, token rings, UI.
+const JB2A_FAMILY = /Generic\/(Marker|Magic_Signs|Conditions|Particles|Token_Stage|Token_Border|On_Token|UI|Eyes|Zoning|Item|Twinkling_Stars|Celestial_Bodies)\/|TMFX\//i;
 const BY_TEXT = [
-  [/heal|cure|regenerat|curaci|aliento|second.?wind|lay.?on|goodberry|revivify|cura /i, "healing"],
-  [/misty.?step|teleport|dimension.?door|thunder.?step|blink|paso.?brumoso|teletransport/i, "teleport"],
-  [/shield|abjuration|mage.?armor|sanctuary|protection|escudo|armadura.?de.?mago|santuario/i, "shield"],
-  [/lightning|shocking|witch.?bolt|call.?lightning|chain.?light|rayo|el[eé]ctric/i, "lightning"],
-  [/thunder|shatter|outpulse|trueno|onda.?atronadora/i, "thunder"],
-  [/fire|flame|burn|scorch|inferno|hellish|meteor|explosion_01_orange|fuego|llama/i, "fire"],
-  [/ice|cold|frost|snow|freez|chill|hielo|fr[ií]o|escarcha/i, "cold"],
-  [/acid|[aá]cido/i, "acid"],
-  [/poison|toxic|venom|stinking|veneno/i, "poison"],
-  [/necro|skull|blight|chill.?touch|inflict|death|vampir|necr[oó]tic|drain/i, "necrotic"],
+  [/heal|cure|regenerat|restoration|raise.?dead|resurrect|spare.?the.?dying|aura.?of.?life|reincarnat|curaci|aliento|second.?wind|lay.?on|goodberry|revivify|cura /i, "healing"],
+  [/misty.?step|teleport|banish|plane.?shift|\bgate\b|word.?of.?recall|ethereal|dimension.?door|thunder.?step|blink|paso.?brumoso|teletransport/i, "teleport"],
+  [/shield|abjuration|mage.?armor|sanctuary|protection|antilife|escudo|armadura.?de.?mago|santuario/i, "shield"],
+  [/lightning|shocking|witch.?bolt|call.?lightning|chain.?light|\brayos?\b|rel[aá]mpago|el[eé]ctric/i, "lightning"],
+  [/thunder|shatter|storm.?of.?vengeance|outpulse|trueno|onda.?atronadora|atronador/i, "thunder"],
+  [/sacred.?flame|moonbeam|sunburst|daylight|shining.?smite|llama.?sagrada|rayo.?de.?luna/i, "radiant"],
+  [/explosi|fireworks|bomb|shrapnel|detonat|petard/i, "explosion"],
+  [/fire(?!fl|wo)|flam|searing|heat.?metal|incendiar|dragon.?s.?breath|burn|scorch|inferno|hellish|meteor|fuego|llama|ardiente/i, "fire"],
+  [/\bice\b|ice_|icy|cold|frost|snow|sleet|freez|chill|hielo|fr[ií]o|escarcha|aguanieve/i, "cold"],
+  [/acid|vitriol|[aá]cido/i, "acid"],
+  [/poison|toxic|cloudkill|contagion|sickness|venom|stinking|veneno|t[oó]xic/i, "poison"],
+  [/darkness|hadar|tentacle|hunger|shadow|oscuridad|sombra|tent[aá]culo/i, "darkness"],
+  [/necro|skull|\bharm\b|undead|speak.?with.?dead|power.?word.?kill|blight|chill.?touch|inflict|death|vampir|necr[oó]tic|drain|toll.?the.?dead/i, "necrotic"],
   [/radiant|sacred|guiding|holy|divine|sunbeam|dawn|spirit.?guardian|radiante|sagrad/i, "radiant"],
-  [/psychic|horror|mind|dissonant|ps[ií]quic/i, "psychic"],
-  [/ground.?crack|earth|stone|rock|tierra|piedra/i, "earth"],
+  [/psychic|horror|mind|phantasmal|weird|befuddle|mockery|laughter|confusion|stun|dominate|hold.?(person|monster)|suggestion|compulsion|modify.?memory|enthrall|calm.?emotions|\bcommand\b|\bgeas\b|dissonant|fear|ps[ií]quic|miedo/i, "psychic"],
+  [/water|wave|tidal|tsunami|splash|grease|agua|\bola\b|maremoto|grasa/i, "water"],
+  [/gust|wind|whirlwind|tornado|fog|mist\b|viento|r[aá]faga|torbellino|niebla/i, "wind"],
+  [/entangle|insect|barkskin|shillelagh|druidcraft|\bvines?\b|plant|thorn|spike.?growth|briar|\bweb\b|enredar|enredadera|planta|espina|telara[nñ]a/i, "nature"],
+  [/ground.?crack|earth|stone|rock|tierra|piedra|roca/i, "earth"],
   [/arrow|weapon_attacks\/ranged|javelin|sling|dart|crossbow|bow\b|flecha|jabalina|virote|ballesta|arco/i, "arrow"],
-  [/great.?sword|great.?axe|maul|halberd|glaive|pike|war.?hammer|heavy|mandoble|gran.?hacha|alabarda|martillo/i, "heavy"],
-  [/dagger|short.?sword|rapier|scimitar|claw|bite|knife|daga|espada.?corta|estoque|cimitarra|garra|mordisco|cuchillo/i, "light"],
+  [/unarmed|punch|fist|slam|kick|pu[nñ]etazo|patada|sin.?armas|embest/i, "unarmed"],
+  [/great.?sword|great.?axe|maul|halberd|glaive|\bpike|war.?hammer|heavy|mandoble|gran.?hacha|alabarda|martillo/i, "heavy"],
+  [/dagger|short.?sword|rapier|scimitar|claw|\bbite|knife|daga|espada.?corta|estoque|cimitarra|garra|mordisco|cuchillo/i, "light"],
   [/slash|sword|axe|melee|club|mace|hammer|espada|hacha|maza|weapon_attacks/i, "weapon"],
-  [/force|magic.?missile|eldritch|arcane|energy|misil|fuerza/i, "force"],
+  [/bless|dancing.?lights|\baid\b|heroism|enhance.?ability|enlarge|longstrider|\bjump\b|\bfly\b|levitat|feather.?fall|invisib|\bblur\b|mirror.?image|resistance|true.?strike|magic.?weapon|beacon.?of.?hope|warding|freedom.?of|darkvision|\bbane\b|bardic|inspiration|hunter.?s.?mark|\bhex\b|detect|sleep|faerie|guidance|haste|\bslow\b|charm|enchant|bendici|perdici|inspiraci|marca.?del.?cazador|maleficio|detectar|dormir|sue[nñ]o|encant|celeridad|lentitud/i, "buff"],
+  [/force|magic.?missile|disintegrat|chromatic|prismatic|colou?r.?spray|counterspell|dispel|antimagic|telekinesis|reverse.?gravity|sorcerous.?burst|starry.?wisp|eldritch|arcane|energy|misil|fuerza/i, "force"],
 ];
 function hueOf(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? ""));
@@ -73,9 +105,11 @@ function hueOf(hex) {
 }
 function elementOf(e) {
   if (e.look && ELEMENTS.includes(e.look)) return e.look;
-  const file = String(e.file ?? ""), name = String(e.name ?? "");
-  for (const [re, el] of BY_TEXT) if (re.test(name) && /arrow|heavy|light|weapon|healing|teleport|shield/.test(el)) return el;
+  const file = String(e.file ?? "").replace(/\\/g, "/"), name = String(e.name ?? "");
+  for (const [re, el] of BY_TEXT) if (re.test(name) && /arrow|heavy|light|unarmed|weapon|healing|teleport|shield/.test(el)) return el;
+  for (const [re, el] of JB2A) if (re.test(file)) return el;
   for (const [re, el] of BY_TEXT) if (re.test(file)) return el;
+  if (JB2A_FAMILY.test(file)) return "buff";
   for (const [re, el] of BY_TEXT) if (re.test(name)) return el;
   const c = hueOf(e.colour);
   if (c && c.s > 0.15) {
@@ -165,11 +199,35 @@ class Synth {
         this.boom(d, t, s * 1.3);
         this.noise(d, t + 0.1, 2 * s, { type: "lowpass", f0: 300, f1: 50, q: 1, a: 0.2, peak: 0.6, rel: 2 * s });
         break;
+      case "water":
+        this.noise(d, t, 0.6 * s, { type: "lowpass", f0: 1800, f1: 300, q: 1, a: 0.01, peak: 0.6, rel: 0.6 * s });
+        for (let i = 0; i < 8; i++) { const f = 150 + Math.random() * 300; this.tone(d, t + 0.05 + Math.random() * 0.7 * s, 0.12, { f0: f, f1: f * 2.5, peak: 0.18 }); }
+        break;
+      case "wind":
+        this.whoosh(d, t, 1.2 * s, 200, 1400, 0.5);
+        this.noise(d, t + 0.2, 1.4 * s, { type: "bandpass", f0: 600, f1: 250, q: 2, a: 0.4, peak: 0.3, rel: 1.4 * s });
+        break;
+      case "nature":
+        for (let i = 0; i < 18; i++) this.noise(d, t + Math.random() * 0.9 * s, 0.06, { type: "bandpass", f0: 1500 + Math.random() * 3000, q: 1.5, a: 0.003, peak: 0.25, rel: 0.06 });
+        this.tone(d, t, 0.6, { f0: 110, f1: 70, peak: 0.25 });
+        break;
+      case "explosion":
+        this.boom(d, t, s * 1.4);
+        this.noise(d, t, 0.3, { type: "highpass", f0: 1500, q: 0.5, a: 0.003, peak: 0.6, rel: 0.3 });
+        break;
+      case "buff":
+        [783.99, 987.77, 1174.66, 1567.98].forEach((f, i) => this.tone(d, t + i * 0.07, 0.9, { f0: f, a: 0.01, peak: 0.12 }));
+        this.noise(d, t, 0.9, { type: "highpass", f0: 6000, q: 0.5, a: 0.3, peak: 0.08, rel: 0.9 });
+        break;
+      case "unarmed":
+        this.noise(d, t, 0.15, { type: "lowpass", f0: 600, f1: 120, q: 1, a: 0.003, peak: 0.8, rel: 0.15 });
+        this.tone(d, t, 0.2, { f0: 120, f1: 60, peak: 0.5 });
+        break;
       case "acid": case "poison":
         this.noise(d, t, 1 * s, { type: "bandpass", f0: 1200, f1: 600, q: 0.8, a: 0.05, peak: 0.3, rel: 1 * s });
         for (let i = 0; i < 12; i++) { const f = 250 + Math.random() * 500; this.tone(d, t + Math.random() * 0.9 * s, 0.09, { f0: f, f1: f * 2.2, peak: 0.22 }); }
         break;
-      case "necrotic":
+      case "necrotic": case "darkness":
         [55, 58.3, 82.4].forEach((f) => this.tone(d, t, 1.6 * s, { type: "sawtooth", f0: f, f1: f * 0.9, a: 0.25, peak: 0.12 }));
         this.noise(d, t, 1.4 * s, { type: "bandpass", f0: 400, f1: 1500, q: 2, a: 0.9, peak: 0.3, rel: 1.4 * s });
         break;
@@ -298,7 +356,7 @@ module.exports = class CombatPlusSounds extends Plugin {
     for (const [k, v] of this.heard) if (v < now - 10000) this.heard.delete(k);
     const el = elementOf(e);
     const big = !e.bolt && !e.on && !e.lasting && (e.size ?? 0) >= 10;
-    const r = this.play(el, { big, bolt: !!e.bolt, lasting: !!e.lasting, melee: /weapon|heavy|light/.test(el) && !e.bolt });
+    const r = this.play(el, { big, bolt: !!e.bolt, lasting: !!e.lasting, melee: /weapon|heavy|light|unarmed/.test(el) && !e.bolt });
     this.last = { name: e.name ?? "", element: el, ...r };
     return r.wait;
   }

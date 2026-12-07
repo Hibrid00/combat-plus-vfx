@@ -7,7 +7,8 @@ Sound effects for [Combat+ for Atlas VTT](https://github.com/dewwwwwws-stack) in
 ## What it does
 
 - **Sound chains:** build-up → launch → impact. The bow is drawn, the animation starts as the arrow is shot, and the hit plays when it lands. A Fire Bolt charges, flies and bursts; a Fireball charges and explodes; a sword swings and clangs. The build-up holds the animation back a little (at most 0.9 s, adjustable, or turn it off).
-- **Elements, matched to Combat+'s animations:** fire, cold, lightning, thunder, acid, poison, necrotic, radiant, force, psychic, earth, healing, shield, teleport, weapons (normal, heavy, light) and bows.
+- **Elements, matched to Combat+'s animations:** fire, cold, lightning, thunder, acid, poison, necrotic, radiant, force, psychic, earth, water, wind and fog, nature and plants, darkness, explosions, healing, buffs and enchantments, shield, teleport, weapons (normal, heavy, light), unarmed hits and bows.
+- **Every JB2A animation Combat+ downloads has a sound:** the plugin reads the JB2A file Combat+ picked (Fireball, Entangle, Darkness, Gust of Wind, Moonbeam, markers, runes…), then the spell's name (English or Spanish), then the effect's colour.
 - **Free sound pack:** downloaded automatically the first time into a `Combat+ Sounds` folder in your vault (about 2 MB, CC BY / CC0, credits in `CREDITS.md`). Anything without a file is synthesised on the fly.
 - **Your own sounds:** drop files into the folder named after the element and stage, e.g. `fire_buildup.mp3`, `fire_launch-1.ogg`, `fire_impact-2.wav`, `fire_loop.ogg`, or just `fire.mp3`. With `-1`, `-2`… a variant is picked at random. Your files are never overwritten.
 - **Settings:** volume, build-up on/off, projectile flight time, and buttons to hear each element as an area, a projectile or a melee hit.
@@ -36,4 +37,4 @@ Code: MIT. Sounds: see [`sounds/CREDITS.md`](sounds/CREDITS.md).
 
 ### En español
 
-Pone sonido a Combat+ for Atlas VTT: cada conjuro, área o ataque con animación suena según su elemento (fuego, frío, rayo, curación, arco, espada…), con cadenas de preparación, lanzamiento e impacto. Descarga solo un pack de sonidos libres la primera vez, y puedes añadir los tuyos en la carpeta `Combat+ Sounds`. La interfaz sale en el idioma de Obsidian.
+Pone sonido a Combat+ for Atlas VTT: cada conjuro, área o ataque con animación suena según su elemento (fuego, frío, rayo, agua, viento, plantas, oscuridad, explosiones, curación, arco, espada…; cada animación de JB2A tiene el suyo), con cadenas de preparación, lanzamiento e impacto. Descarga solo un pack de sonidos libres la primera vez, y puedes añadir los tuyos en la carpeta `Combat+ Sounds`. La interfaz sale en el idioma de Obsidian.
