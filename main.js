@@ -485,10 +485,13 @@ module.exports = class CombatPlusSounds extends Plugin {
             self.dice.show(t, plan);
           } catch (err) { console.warn("Combat+ VFX: dice", err); }
         }
-        // an attack that beats the AC: its damage goes on by itself, once the dice have landed
-        if (roll && self.settings.autoDamage && spec?.kind === "attack" && typeof this.applyRoll === "function") {
+        // damage goes on by itself once the dice have landed: attacks that beat the AC, and saving-throw areas (full or half)
+        const kind = spec?.kind;
+        if (roll && self.settings.autoDamage && (kind === "attack" || kind === "save") && typeof this.applyRoll === "function") {
           const rows = roll.rows ?? [];
-          if (rows.some((r) => (r.outcome === "hit" || r.outcome === "crit") && r.damage > 0) && !rows.some((r) => r.outcome === "unknown")) {
+          const lands = kind === "attack" ? (r) => (r.outcome === "hit" || r.outcome === "crit") && r.damage > 0 : (r) => r.damage > 0;
+          // a player rolling their own save, or a legendary creature that may still spend Legendary Resistance: the DM decides
+          if (rows.some(lands) && !rows.some((r) => r.outcome === "unknown" || r.onSave)) {
             const cp = this, wait = shown ? shown * Math.max(0, Number(self.settings.diceGap ?? 900)) + 1200 : 300;
             window.setTimeout(() => { try { cp.applyRoll(id); } catch (err) { console.warn("Combat+ VFX: apply damage", err); } }, wait);
           }
@@ -526,6 +529,7 @@ module.exports = class CombatPlusSounds extends Plugin {
     const big = !e.bolt && !e.on && !e.lasting && (e.size ?? 0) >= 10;
     const r = this.play(el, { big, bolt: !!e.bolt, lasting: !!e.lasting, melee: /weapon|heavy|light|unarmed/.test(el) && !e.bolt });
     this.last = { name: e.name ?? "", element: el, ...r };
+    this.history = [{ ...this.last, at: new Date().toLocaleTimeString() }, ...(this.history ?? [])].slice(0, 12);
     return r.wait;
   }
 
@@ -603,6 +607,7 @@ class SoundsTab extends PluginSettingTab {
       "Suena un efecto cada vez que Combat+ lanza un conjuro, un área o un ataque con animación, y enseña las tiradas de Combat+ con los dados 3D de Atlas.") });
     if (!p.app.plugins?.plugins?.["atlas-spell-effects"]) el.createEl("p", { cls: "mod-warning", text: L("Combat+ for Atlas VTT isn't enabled: there's nothing to play sounds for yet.", "Combat+ for Atlas VTT no está activado: todavía no hay nada a lo que poner sonido.") });
     const save = () => p.save();
+    if (p.history?.length) { const box = el.createEl("details"); box.createEl("summary", { text: L("Last sounds played", "Últimos sonidos") }); const ul = box.createEl("ul"); for (const h of p.history) ul.createEl("li", { text: `${h.at} · ${h.name || "?"} → ${label(h.element)}: ${h.how}` }); }
     new Setting(el).setName(L("Language", "Idioma")).addDropdown((d) => d.addOption("auto", L("Same as Obsidian", "El de Obsidian")).addOption("en", "English").addOption("es", "Español").setValue(s.language).onChange(async (v) => { s.language = v; LANG = detectLang(v); await save(); this.display(); }));
     el.createEl("h3", { text: L("Dice", "Dados") });
     new Setting(el).setName(L("Show Combat+'s rolls with Atlas' dice", "Enseñar las tiradas de Combat+ con los dados de Atlas"))
@@ -610,8 +615,8 @@ class SoundsTab extends PluginSettingTab {
       .addToggle((t) => t.setValue(s.dice3d).onChange(async (v) => { s.dice3d = v; await save(); }));
     new Setting(el).setName(L("Time between rolls (ms)", "Tiempo entre tiradas (ms)")).setDesc(L("When a roll has several dice throws (attack, then damage).", "Cuando hay varias tiradas seguidas (ataque y luego daño)."))
       .addText((t) => t.setValue(String(s.diceGap)).onChange(async (v) => { const n = Number(v); if (Number.isFinite(n) && n >= 0) { s.diceGap = n; await save(); } }));
-    new Setting(el).setName(L("Apply attack damage by itself", "Aplicar solo el daño de los ataques"))
-      .setDesc(L("When an attack beats the target's AC, its damage is taken off the target's HP without pressing Apply damage on Combat+'s card. Misses and targets with no AC are left alone.", "Cuando un ataque supera la CA del objetivo, el daño se le resta de los PG sin pulsar Aplicar daño en la tarjeta de Combat+. Los fallos y los objetivos sin CA se quedan como están."))
+    new Setting(el).setName(L("Apply damage by itself", "Aplicar el daño solo"))
+      .setDesc(L("Attacks that beat the target's AC and saving-throw spells (full damage on a fail, half on a save) take the damage off the targets' HP without pressing Apply damage on Combat+'s card. Misses and targets with no AC or save bonus are left alone.", "Los ataques que superan la CA y los conjuros de salvación (daño entero si fallan, la mitad si salvan) restan los PG sin pulsar Aplicar daño en la tarjeta de Combat+. Los fallos y los objetivos sin CA o sin salvación se quedan como están."))
       .addToggle((t) => t.setValue(s.autoDamage).onChange(async (v) => { s.autoDamage = v; await save(); }));
     el.createEl("h3", { text: L("Sounds", "Sonidos") });
     new Setting(el).setName(L("Sounds on", "Sonidos activados")).addToggle((t) => t.setValue(s.enabled).onChange(async (v) => { s.enabled = v; await save(); }));
