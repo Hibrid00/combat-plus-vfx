@@ -1,0 +1,39 @@
+# Combat+ Sounds
+
+Sound effects for [Combat+ for Atlas VTT](https://github.com/dewwwwwws-stack) in Obsidian. Every time Combat+ casts something (an area, a Fire Bolt, an effect on a creature, an attack with an animation) a sound plays for the same element Combat+ picked for the animation.
+
+> **Unofficial add-on.** It isn't made by Combat+'s author. It needs Combat+ installed and enabled, and it never changes Combat+: it listens for its casts and adds sound. Disable it and Combat+ works exactly as before.
+
+## What it does
+
+- **Sound chains:** build-up → launch → impact. The bow is drawn, the animation starts as the arrow is shot, and the hit plays when it lands. A Fire Bolt charges, flies and bursts; a Fireball charges and explodes; a sword swings and clangs. The build-up holds the animation back a little (at most 0.9 s, adjustable, or turn it off).
+- **Elements, matched to Combat+'s animations:** fire, cold, lightning, thunder, acid, poison, necrotic, radiant, force, psychic, earth, healing, shield, teleport, weapons (normal, heavy, light) and bows.
+- **Free sound pack:** downloaded automatically the first time into a `Combat+ Sounds` folder in your vault (about 2 MB, CC BY / CC0, credits in `CREDITS.md`). Anything without a file is synthesised on the fly.
+- **Your own sounds:** drop files into the folder named after the element and stage, e.g. `fire_buildup.mp3`, `fire_launch-1.ogg`, `fire_impact-2.wav`, `fire_loop.ogg`, or just `fire.mp3`. With `-1`, `-2`… a variant is picked at random. Your files are never overwritten.
+- **Settings:** volume, build-up on/off, projectile flight time, and buttons to hear each element as an area, a projectile or a melee hit.
+
+Interface in English and Spanish (follows Obsidian's language).
+
+## Install (beta, with BRAT)
+
+1. Install and enable **Combat+ for Atlas VTT**.
+2. Install **BRAT** from Obsidian's community plugins.
+3. BRAT → *Add beta plugin* → paste `https://github.com/Hibrid00/combat-plus-sounds`.
+4. Enable **Combat+ Sounds** in *Settings → Community plugins*. The sound pack downloads on its own.
+
+Manual install: copy `main.js` and `manifest.json` from the latest release to `<your vault>/.obsidian/plugins/combat-plus-sounds/`.
+
+## Notes
+
+- Sounds play on the computer running Obsidian (the GM's), not on Atlas Online players' browsers.
+- Templates drawn by hand with Atlas' ruler don't go through Combat+, so they have no sound.
+
+## License
+
+Code: MIT. Sounds: see [`sounds/CREDITS.md`](sounds/CREDITS.md).
+
+---
+
+### En español
+
+Pone sonido a Combat+ for Atlas VTT: cada conjuro, área o ataque con animación suena según su elemento (fuego, frío, rayo, curación, arco, espada…), con cadenas de preparación, lanzamiento e impacto. Descarga solo un pack de sonidos libres la primera vez, y puedes añadir los tuyos en la carpeta `Combat+ Sounds`. La interfaz sale en el idioma de Obsidian.

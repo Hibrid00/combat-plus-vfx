@@ -1,0 +1,410 @@
+/* Combat+ Sounds — sound effects for Combat+ for Atlas VTT (unofficial add-on).
+ *
+ * Every time Combat+ casts something (an area, a bolt, an effect on a creature, an attack with an animation) this
+ * plays a sound for the same element Combat+ used for the animation: fire, cold, lightning, thunder, acid, poison,
+ * necrotic, radiant, force, psychic, earth, healing, shield, teleport, weapons and bows.
+ *
+ * Sound files, in the sounds folder:
+ *   <element>_buildup  before the animation (charging the spell, drawing the bow)
+ *   <element>_launch   when the animation starts
+ *   <element>_impact   when it lands (after the bolt's flight, or right away for an area)
+ *   <element>_loop     a lasting effect
+ *   <element>          one single sound
+ * With -1, -2… one variant is picked at random. Anything missing is synthesised with Web Audio.
+ * The free sound pack is downloaded from GitHub the first time (or from the settings).
+ *
+ * It never changes Combat+: it wraps its cast() method and puts it back when disabled. */
+const { Plugin, PluginSettingTab, Setting, Notice, TFolder, TFile, requestUrl, normalizePath } = require("obsidian");
+
+const REPO = "Hibrid00/combat-plus-sounds";
+let LANG = "en";
+function detectLang(pref) {
+  if (pref === "en" || pref === "es") return pref;
+  let l = "";
+  try { l = window.localStorage.getItem("language") || ""; } catch (e) {}
+  return /^es/i.test(l) ? "es" : "en";
+}
+const L = (en, es) => (LANG === "es" ? es : en);
+
+const ELEMENTS = ["fire", "cold", "lightning", "thunder", "acid", "poison", "necrotic", "radiant", "force", "psychic", "earth", "healing", "shield", "teleport", "weapon", "heavy", "light", "arrow", "generic"];
+const LABEL = {
+  fire: ["Fire", "Fuego"], cold: ["Cold", "Frío"], lightning: ["Lightning", "Rayo"], thunder: ["Thunder", "Trueno"],
+  acid: ["Acid", "Ácido"], poison: ["Poison", "Veneno"], necrotic: ["Necrotic", "Necrótico"], radiant: ["Radiant", "Radiante"],
+  force: ["Force / arcane", "Fuerza / arcano"], psychic: ["Psychic", "Psíquico"], earth: ["Earth", "Tierra"],
+  healing: ["Healing", "Curación"], shield: ["Shield / protection", "Escudo / protección"], teleport: ["Teleport", "Teletransporte"],
+  weapon: ["Weapon", "Arma"], heavy: ["Heavy weapon", "Arma pesada"], light: ["Light weapon", "Arma ligera"],
+  arrow: ["Bow / projectile", "Arco / proyectil"], generic: ["Generic", "Genérico"],
+};
+const label = (k) => L(LABEL[k][0], LABEL[k][1]);
+const FALLBACK = { heavy: "weapon", light: "weapon", acid: "poison", poison: "acid", thunder: "lightning" };
+const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "" };
+const AUDIO_EXT = /\.(mp3|ogg|opus|wav|m4a|webm|flac)$/i;
+
+/* ── an effect's element: the JB2A file Combat+ picked, then its name, then its colour ── */
+const BY_TEXT = [
+  [/heal|cure|regenerat|curaci|aliento|second.?wind|lay.?on|goodberry|revivify|cura /i, "healing"],
+  [/misty.?step|teleport|dimension.?door|thunder.?step|blink|paso.?brumoso|teletransport/i, "teleport"],
+  [/shield|abjuration|mage.?armor|sanctuary|protection|escudo|armadura.?de.?mago|santuario/i, "shield"],
+  [/lightning|shocking|witch.?bolt|call.?lightning|chain.?light|rayo|el[eé]ctric/i, "lightning"],
+  [/thunder|shatter|outpulse|trueno|onda.?atronadora/i, "thunder"],
+  [/fire|flame|burn|scorch|inferno|hellish|meteor|explosion_01_orange|fuego|llama/i, "fire"],
+  [/ice|cold|frost|snow|freez|chill|hielo|fr[ií]o|escarcha/i, "cold"],
+  [/acid|[aá]cido/i, "acid"],
+  [/poison|toxic|venom|stinking|veneno/i, "poison"],
+  [/necro|skull|blight|chill.?touch|inflict|death|vampir|necr[oó]tic|drain/i, "necrotic"],
+  [/radiant|sacred|guiding|holy|divine|sunbeam|dawn|spirit.?guardian|radiante|sagrad/i, "radiant"],
+  [/psychic|horror|mind|dissonant|ps[ií]quic/i, "psychic"],
+  [/ground.?crack|earth|stone|rock|tierra|piedra/i, "earth"],
+  [/arrow|weapon_attacks\/ranged|javelin|sling|dart|crossbow|bow\b|flecha|jabalina|virote|ballesta|arco/i, "arrow"],
+  [/great.?sword|great.?axe|maul|halberd|glaive|pike|war.?hammer|heavy|mandoble|gran.?hacha|alabarda|martillo/i, "heavy"],
+  [/dagger|short.?sword|rapier|scimitar|claw|bite|knife|daga|espada.?corta|estoque|cimitarra|garra|mordisco|cuchillo/i, "light"],
+  [/slash|sword|axe|melee|club|mace|hammer|espada|hacha|maza|weapon_attacks/i, "weapon"],
+  [/force|magic.?missile|eldritch|arcane|energy|misil|fuerza/i, "force"],
+];
+function hueOf(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? ""));
+  if (!m) return null;
+  const n = parseInt(m[1], 16), r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (d < 0.08) return { h: 0, s: 0, l: (mx + mn) / 2 };
+  let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h * 60 + 360) % 360;
+  return { h, s: d / (1 - Math.abs(mx + mn - 1) || 1), l: (mx + mn) / 2 };
+}
+function elementOf(e) {
+  if (e.look && ELEMENTS.includes(e.look)) return e.look;
+  const file = String(e.file ?? ""), name = String(e.name ?? "");
+  for (const [re, el] of BY_TEXT) if (re.test(name) && /arrow|heavy|light|weapon|healing|teleport|shield/.test(el)) return el;
+  for (const [re, el] of BY_TEXT) if (re.test(file)) return el;
+  for (const [re, el] of BY_TEXT) if (re.test(name)) return el;
+  const c = hueOf(e.colour);
+  if (c && c.s > 0.15) {
+    if (c.h < 45 || c.h >= 340) return "fire";
+    if (c.h < 65) return "radiant";
+    if (c.h < 150) return "healing";
+    if (c.h < 215) return "cold";
+    if (c.h < 250) return "lightning";
+    return c.l < 0.35 ? "necrotic" : "psychic";
+  }
+  return "generic";
+}
+
+/* ── Web Audio synthesis (when there's no file) ── */
+class Synth {
+  constructor() { this.ctx = null; this.noiseBuf = null; }
+  get() {
+    if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (this.ctx.state === "suspended") void this.ctx.resume();
+    if (!this.noiseBuf) {
+      const len = this.ctx.sampleRate * 3, b = this.ctx.createBuffer(1, len, this.ctx.sampleRate), d = b.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      this.noiseBuf = b;
+    }
+    return this.ctx;
+  }
+  close() { try { void this.ctx?.close(); } catch {} this.ctx = null; this.noiseBuf = null; }
+  out(vol) {
+    const c = this.get(), g = c.createGain(), comp = c.createDynamicsCompressor();
+    g.gain.value = vol; comp.threshold.value = -10; comp.ratio.value = 6;
+    g.connect(comp); comp.connect(c.destination);
+    return g;
+  }
+  noise(dest, t0, dur, { type = "lowpass", f0 = 1000, f1 = f0, q = 0.7, a = 0.01, peak = 1, rel = dur } = {}) {
+    const c = this.ctx, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = this.noiseBuf; s.loop = true;
+    f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(Math.max(20, f0), t0);
+    f.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(peak, t0 + a);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.max(a + 0.02, rel));
+    s.connect(f); f.connect(g); g.connect(dest);
+    s.start(t0, Math.random() * 2); s.stop(t0 + dur + 0.1);
+  }
+  tone(dest, t0, dur, { type = "sine", f0 = 440, f1 = f0, a = 0.01, peak = 0.5, detune = 0 } = {}) {
+    const c = this.ctx, o = c.createOscillator(), g = c.createGain();
+    o.type = type; o.detune.value = detune;
+    o.frequency.setValueAtTime(f0, t0);
+    if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(10, f1), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(peak, t0 + a);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(dest);
+    o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+  whoosh(d, t, len = 0.35, lo = 300, hi = 2200, peak = 0.6) { this.noise(d, t, len, { type: "bandpass", f0: lo, f1: hi, q: 1.2, a: len * 0.6, peak, rel: len }); }
+  boom(d, t, size = 1) {
+    this.noise(d, t, 1.6 * size, { type: "lowpass", f0: 900, f1: 80, q: 0.8, a: 0.01, peak: 1, rel: 1.5 * size });
+    this.tone(d, t, 0.8 * size, { f0: 90, f1: 35, peak: 0.9 });
+  }
+  /** Only the missing part: stage "launch" (a whoosh) or "impact" (the element's hit). */
+  stage(el, stage, vol, at, big) {
+    const c = this.get(), d = this.out(vol), t = c.currentTime + 0.02 + Math.max(0, at);
+    if (stage === "launch") { this.whoosh(d, t, 0.4, 400, el === "arrow" ? 3000 : 1800, 0.45); return; }
+    const s = big ? 1.2 : 0.7;
+    switch (el) {
+      case "fire":
+        this.whoosh(d, t, 0.25, 200, 1200, 0.5);
+        this.boom(d, t + 0.05, s);
+        for (let i = 0; i < 14; i++) this.noise(d, t + 0.15 + Math.random() * 1.2 * s, 0.04, { type: "highpass", f0: 2500, q: 0.5, a: 0.002, peak: 0.25 * Math.random() + 0.05, rel: 0.04 });
+        this.noise(d, t + 0.1, 1.4 * s, { type: "bandpass", f0: 700, f1: 300, q: 0.6, a: 0.3, peak: 0.35, rel: 1.4 * s });
+        break;
+      case "cold":
+        this.noise(d, t, 0.9 * s, { type: "highpass", f0: 4000, f1: 7000, q: 0.5, a: 0.02, peak: 0.35, rel: 0.9 * s });
+        [1760, 2349, 2637, 3136, 3520].forEach((f, i) => this.tone(d, t + i * 0.06, 1.2 * s, { f0: f * (1 + (Math.random() - 0.5) * 0.01), peak: 0.12, a: 0.005 }));
+        this.noise(d, t + 0.02, 0.12, { type: "bandpass", f0: 3000, q: 3, a: 0.002, peak: 0.6, rel: 0.12 });
+        break;
+      case "lightning":
+        this.noise(d, t, 0.12, { type: "highpass", f0: 1500, q: 0.5, a: 0.002, peak: 1, rel: 0.12 });
+        this.tone(d, t, 0.5, { type: "sawtooth", f0: 120, f1: 60, peak: 0.25 });
+        this.tone(d, t, 0.5, { type: "square", f0: 3000, f1: 400, peak: 0.08 });
+        this.noise(d, t + 0.15, 1.8 * s, { type: "lowpass", f0: 500, f1: 60, q: 0.7, a: 0.15, peak: 0.7, rel: 1.8 * s });
+        break;
+      case "thunder":
+        this.noise(d, t, 0.06, { type: "lowpass", f0: 3000, q: 0.7, a: 0.002, peak: 1, rel: 0.06 });
+        this.boom(d, t, s * 1.3);
+        this.noise(d, t + 0.1, 2 * s, { type: "lowpass", f0: 300, f1: 50, q: 1, a: 0.2, peak: 0.6, rel: 2 * s });
+        break;
+      case "acid": case "poison":
+        this.noise(d, t, 1 * s, { type: "bandpass", f0: 1200, f1: 600, q: 0.8, a: 0.05, peak: 0.3, rel: 1 * s });
+        for (let i = 0; i < 12; i++) { const f = 250 + Math.random() * 500; this.tone(d, t + Math.random() * 0.9 * s, 0.09, { f0: f, f1: f * 2.2, peak: 0.22 }); }
+        break;
+      case "necrotic":
+        [55, 58.3, 82.4].forEach((f) => this.tone(d, t, 1.6 * s, { type: "sawtooth", f0: f, f1: f * 0.9, a: 0.25, peak: 0.12 }));
+        this.noise(d, t, 1.4 * s, { type: "bandpass", f0: 400, f1: 1500, q: 2, a: 0.9, peak: 0.3, rel: 1.4 * s });
+        break;
+      case "radiant":
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => { this.tone(d, t + i * 0.03, 1.6 * s, { f0: f, a: 0.25, peak: 0.13 }); this.tone(d, t + i * 0.03, 1.6 * s, { f0: f * 2, a: 0.3, peak: 0.04 }); });
+        this.noise(d, t, 0.8, { type: "highpass", f0: 6000, q: 0.5, a: 0.3, peak: 0.12, rel: 0.8 });
+        break;
+      case "force": case "shield": case "teleport":
+        this.tone(d, t, 0.5, { type: "triangle", f0: 900, f1: 180, peak: 0.4 });
+        this.tone(d, t, 0.6, { f0: 1800, f1: 600, peak: 0.12 });
+        this.noise(d, t, 0.3, { type: "bandpass", f0: 800, f1: 300, q: 1.5, a: 0.01, peak: 0.5, rel: 0.3 });
+        if (big) this.boom(d, t + 0.05, 0.6);
+        break;
+      case "psychic": {
+        const o = c.createOscillator(), m = c.createOscillator(), mg = c.createGain(), g = c.createGain();
+        o.frequency.value = 330; m.frequency.value = 7; mg.gain.value = 60;
+        m.connect(mg); mg.connect(o.frequency); o.connect(g); g.connect(d);
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.2); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.3 * s);
+        o.start(t); m.start(t); o.stop(t + 1.4 * s); m.stop(t + 1.4 * s);
+        this.tone(d, t, 1.2 * s, { f0: 660, f1: 440, a: 0.3, peak: 0.08, detune: 20 });
+        break;
+      }
+      case "earth":
+        this.boom(d, t, s);
+        for (let i = 0; i < 10; i++) this.noise(d, t + 0.1 + Math.random() * 0.8, 0.07, { type: "bandpass", f0: 300 + Math.random() * 600, q: 2, a: 0.003, peak: 0.35, rel: 0.07 });
+        break;
+      case "healing":
+        [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => { this.tone(d, t + i * 0.11, 1.1, { f0: f, a: 0.01, peak: 0.16 }); this.tone(d, t + i * 0.11, 0.8, { f0: f * 3, a: 0.01, peak: 0.03 }); });
+        this.noise(d, t, 1.2, { type: "highpass", f0: 5000, q: 0.5, a: 0.4, peak: 0.08, rel: 1.2 });
+        break;
+      case "weapon": case "heavy": case "light":
+        this.noise(d, t, 0.12, { type: "lowpass", f0: 1200, f1: 200, q: 1, a: 0.003, peak: 0.6, rel: 0.12 });
+        break;
+      case "arrow":
+        this.noise(d, t, 0.1, { type: "lowpass", f0: 900, f1: 150, q: 1.2, a: 0.003, peak: 0.7, rel: 0.1 });
+        this.tone(d, t, 0.15, { f0: 180, f1: 90, peak: 0.4 });
+        break;
+      default:
+        this.whoosh(d, t, 0.4, 300, 1600, 0.5);
+        if (big) this.boom(d, t + 0.2, 0.6);
+    }
+  }
+}
+
+
+module.exports = class CombatPlusSounds extends Plugin {
+  async onload() {
+    this.settings = Object.assign({}, DEFAULTS, await this.loadData());
+    LANG = detectLang(this.settings.language);
+    this.synth = new Synth();
+    this.heard = new Map();
+    this.buffers = new Map(); // path → AudioBuffer
+    this.addSettingTab(new SoundsTab(this.app, this));
+    this.addCommand({ id: "toggle", name: L("Turn sounds on or off", "Activar o desactivar los sonidos"), callback: async () => {
+      this.settings.enabled = !this.settings.enabled; await this.save();
+      new Notice(`Combat+ Sounds: ${this.settings.enabled ? L("on", "activados") : L("off", "desactivados")}.`);
+    } });
+    this.addCommand({ id: "download-pack", name: L("Download the sound pack", "Descargar el pack de sonidos"), callback: () => void this.downloadPack(true) });
+    this.app.workspace.onLayoutReady(async () => {
+      this.hook();
+      if (this.settings.autoDownload && this.settings.packVersion !== this.manifest.version) await this.downloadPack(false);
+      void this.preload();
+    });
+    this.registerInterval(window.setInterval(() => this.hook(), 5000));
+    const touched = (f) => { if (f?.path?.startsWith(this.folderPath() + "/")) { this.buffers.delete(f.path); void this.preload(); } };
+    this.registerEvent(this.app.vault.on("create", touched));
+    this.registerEvent(this.app.vault.on("modify", touched));
+    this.registerEvent(this.app.vault.on("rename", touched));
+  }
+  onunload() { this.unhook(); this.synth.close(); }
+  save() { return this.saveData(this.settings); }
+
+  /* ── the free sound pack, from this version's tag on GitHub ── */
+  async downloadPack(manual) {
+    const base = `https://raw.githubusercontent.com/${REPO}/${this.manifest.version}/sounds/`;
+    try {
+      const list = (await requestUrl({ url: base + "sounds.json" })).json;
+      const folder = this.folderPath();
+      if (!(await this.app.vault.adapter.exists(folder))) await this.app.vault.createFolder(folder);
+      let got = 0, kept = 0;
+      for (const name of [...list.files, "CREDITS.md"]) {
+        const path = normalizePath(`${folder}/${name}`);
+        if (await this.app.vault.adapter.exists(path)) { kept++; continue; }
+        const r = await requestUrl({ url: base + encodeURIComponent(name) });
+        await this.app.vault.adapter.writeBinary(path, r.arrayBuffer);
+        got++;
+      }
+      this.settings.packVersion = this.manifest.version; await this.save();
+      if (got || manual) new Notice(L(`Combat+ Sounds: ${got} sounds downloaded to “${folder}”${kept ? ` (${kept} already there)` : ""}.`, `Combat+ Sounds: ${got} sonidos descargados en «${folder}»${kept ? ` (${kept} ya estaban)` : ""}.`));
+      void this.preload();
+    } catch (err) {
+      console.warn("Combat+ Sounds:", err);
+      if (manual) new Notice(L("Combat+ Sounds: couldn't download the sound pack. Synthesised sounds will be used.", "Combat+ Sounds: no se pudo descargar el pack. Se usarán los sonidos sintetizados."));
+    }
+  }
+
+  /* ── hooking into Combat+ ── */
+  hook() {
+    const cp = this.app.plugins?.plugins?.["atlas-spell-effects"];
+    if (!cp || typeof cp.cast !== "function") return;
+    if (this.target === cp && cp.cast.__cpsWrapped) return;
+    this.unhook();
+    const orig = cp.cast, self = this;
+    const wrapped = function (e) {
+      let wait = 0;
+      try { wait = self.onCast(e); } catch (err) { console.warn("Combat+ Sounds:", err); }
+      if (wait > 0) { window.setTimeout(() => { try { orig.call(this, e); } catch (err) { console.error(err); } }, wait); return; }
+      return orig.apply(this, arguments);
+    };
+    wrapped.__cpsWrapped = true; wrapped.__cpsOrig = orig;
+    cp.cast = wrapped; this.target = cp;
+  }
+  unhook() {
+    const cp = this.target;
+    if (cp && cp.cast?.__cpsWrapped) cp.cast = cp.cast.__cpsOrig;
+    this.target = null;
+  }
+
+  /** How many ms to hold the animation back (the build-up plays first). */
+  onCast(e) {
+    if (!this.settings.enabled || !e || e.id === "preview") return 0;
+    if (e.started && Date.now() - e.started > 4000) return 0;
+    const now = Date.now();
+    if (this.heard.get(e.id) > now - 2000) return 0;
+    this.heard.set(e.id, now);
+    for (const [k, v] of this.heard) if (v < now - 10000) this.heard.delete(k);
+    const el = elementOf(e);
+    const big = !e.bolt && !e.on && !e.lasting && (e.size ?? 0) >= 10;
+    const r = this.play(el, { big, bolt: !!e.bolt, lasting: !!e.lasting, melee: /weapon|heavy|light/.test(el) && !e.bolt });
+    this.last = { name: e.name ?? "", element: el, ...r };
+    return r.wait;
+  }
+
+  /* ── files ── */
+  folderPath() { return normalizePath((this.settings.folder || "Combat+ Sounds").replace(/^\/+|\/+$/g, "")); }
+  filesFor(el, stage) {
+    const folder = this.app.vault.getAbstractFileByPath(this.folderPath());
+    if (!(folder instanceof TFolder)) return [];
+    const re = new RegExp(`^${el}${stage ? `_${stage}` : ""}(?:[-\\s]\\d+)?$`, "i");
+    const all = folder.children.filter((f) => f instanceof TFile && AUDIO_EXT.test(f.name) && re.test(f.basename));
+    const seen = new Set();
+    return all.filter((f) => !seen.has(f.basename) && seen.add(f.basename)); // one per name (Atlas may add an .opus copy)
+  }
+  pick(el, stage) {
+    let fs = this.filesFor(el, stage);
+    if (!fs.length && FALLBACK[el]) fs = this.filesFor(FALLBACK[el], stage);
+    return fs.length ? fs[Math.floor(Math.random() * fs.length)] : null;
+  }
+  async preload() {
+    const folder = this.app.vault.getAbstractFileByPath(this.folderPath());
+    if (!(folder instanceof TFolder)) return;
+    const ctx = this.synth.get();
+    for (const f of folder.children) {
+      if (!(f instanceof TFile) || !AUDIO_EXT.test(f.name) || this.buffers.has(f.path)) continue;
+      try { this.buffers.set(f.path, await ctx.decodeAudioData(await this.app.vault.readBinary(f))); }
+      catch (err) { console.warn("Combat+ Sounds: couldn't read", f.path, err); }
+    }
+  }
+  /** Plays a file in `at` seconds. Returns its length (0 if it isn't loaded yet). */
+  playFile(f, at, vol) {
+    const buf = this.buffers.get(f.path);
+    if (buf) {
+      const ctx = this.synth.get(), s = ctx.createBufferSource(), g = ctx.createGain();
+      s.buffer = buf; g.gain.value = vol; s.connect(g); g.connect(ctx.destination);
+      s.start(ctx.currentTime + 0.01 + Math.max(0, at));
+      return buf.duration;
+    }
+    const a = new Audio(this.app.vault.getResourcePath(f));
+    a.volume = vol;
+    window.setTimeout(() => void a.play().catch(() => {}), Math.max(0, at) * 1000);
+    void this.preload();
+    return 0;
+  }
+
+  /** The chain: [build-up] → launch (with the animation) → impact. */
+  play(el, opts = {}) {
+    const s = this.settings, vol = Math.max(0, Math.min(1, Number(s.volume) || 0));
+    const used = [];
+    const fly = (Number(s.impactDelay) || 450) / 1000;
+    let launchAt = 0;
+    const build = s.buildup ? this.pick(el, "buildup") : null;
+    if (build) {
+      const d = this.playFile(build, 0, vol); used.push(build.basename);
+      launchAt = Math.min(d || 0.6, (Number(s.maxBuildup) || 900) / 1000);
+    }
+    const launch = this.pick(el, "launch");
+    const impactAt = launchAt + (opts.bolt ? fly : opts.melee ? 0.22 : launch ? 0.25 : 0);
+    if (launch) { this.playFile(launch, launchAt, vol); used.push(launch.basename); }
+    else if (opts.bolt && s.synth) { this.synth.stage(el, "launch", vol, launchAt, false); used.push("synth:launch"); }
+    const impact = this.pick(el, "impact") ?? this.pick(el, null);
+    if (impact) { this.playFile(impact, impactAt, vol); used.push(impact.basename); }
+    else if (s.synth && !(opts.melee && launch)) { this.synth.stage(el, "impact", vol, impactAt, !!opts.big); used.push("synth:" + el); }
+    if (opts.lasting) { const loop = this.pick(el, "loop"); if (loop) { this.playFile(loop, impactAt + 0.2, vol * 0.7); used.push(loop.basename); } }
+    return { how: used.join(" → ") || "none", wait: Math.round(launchAt * 1000) };
+  }
+};
+
+class SoundsTab extends PluginSettingTab {
+  constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
+  display() {
+    const { containerEl: el } = this, p = this.plugin, s = p.settings;
+    el.empty();
+    el.createEl("p", { text: L(
+      "Plays a sound every time Combat+ casts a spell, an area or an attack with an animation. The element is the one Combat+ uses for the animation (fire, cold, lightning…).",
+      "Suena un efecto cada vez que Combat+ lanza un conjuro, un área o un ataque con animación. El elemento es el mismo que usa Combat+ para la animación (fuego, frío, rayo…).") });
+    if (!p.app.plugins?.plugins?.["atlas-spell-effects"]) el.createEl("p", { cls: "mod-warning", text: L("Combat+ for Atlas VTT isn't enabled: there's nothing to play sounds for yet.", "Combat+ for Atlas VTT no está activado: todavía no hay nada a lo que poner sonido.") });
+    const save = () => p.save();
+    new Setting(el).setName(L("Language", "Idioma")).addDropdown((d) => d.addOption("auto", L("Same as Obsidian", "El de Obsidian")).addOption("en", "English").addOption("es", "Español").setValue(s.language).onChange(async (v) => { s.language = v; LANG = detectLang(v); await save(); this.display(); }));
+    new Setting(el).setName(L("Sounds on", "Sonidos activados")).addToggle((t) => t.setValue(s.enabled).onChange(async (v) => { s.enabled = v; await save(); }));
+    new Setting(el).setName(L("Volume", "Volumen")).addSlider((sl) => sl.setLimits(0, 1, 0.05).setValue(s.volume).setDynamicTooltip().onChange(async (v) => { s.volume = v; await save(); }));
+    new Setting(el).setName(L("Sounds folder", "Carpeta de sonidos"))
+      .setDesc(L("Files named after the element and stage: fire_buildup, fire_launch-1, fire_impact-2, fire_loop, or just fire. With -1, -2… one is picked at random. Add or replace any file to use your own sounds.",
+        "Archivos con el nombre del elemento y la fase: fire_buildup, fire_launch-1, fire_impact-2, fire_loop, o solo fire. Con -1, -2… elige uno al azar. Añade o cambia archivos para usar tus propios sonidos."))
+      .addText((t) => t.setPlaceholder("Combat+ Sounds").setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); void p.preload(); }));
+    new Setting(el).setName(L("Sound pack", "Pack de sonidos"))
+      .setDesc(L("Free sounds (CC BY / CC0, credits in CREDITS.md) downloaded from GitHub into the sounds folder. Files you already have are never overwritten.",
+        "Sonidos libres (CC BY / CC0, créditos en CREDITS.md) que se descargan de GitHub a la carpeta de sonidos. Nunca sobrescribe los que ya tengas."))
+      .addToggle((t) => t.setTooltip(L("Download automatically", "Descargar automáticamente")).setValue(s.autoDownload).onChange(async (v) => { s.autoDownload = v; await save(); }))
+      .addButton((b) => b.setButtonText(L("Download now", "Descargar ahora")).onClick(() => void p.downloadPack(true)));
+    new Setting(el).setName(L("Build-up before the animation", "Preparación antes de la animación"))
+      .setDesc(L("The build-up (charging a spell, drawing a bow) plays first, then the animation starts with the launch. Holds Combat+'s animation back a little.",
+        "Suena la preparación (cargar el hechizo, tensar el arco) y luego empieza la animación con el lanzamiento. Retrasa un poco la animación de Combat+."))
+      .addToggle((t) => t.setValue(s.buildup).onChange(async (v) => { s.buildup = v; await save(); }));
+    new Setting(el).setName(L("Longest build-up (ms)", "Preparación máxima (ms)")).setDesc(L("The most the animation is held back by a build-up.", "Lo más que se retrasa la animación por la preparación."))
+      .addText((t) => t.setValue(String(s.maxBuildup)).onChange(async (v) => { const n = Number(v); if (n >= 0 && n <= 3000) { s.maxBuildup = n; await save(); } }));
+    new Setting(el).setName(L("Projectile flight (ms)", "Vuelo del proyectil (ms)")).setDesc(L("Time between the launch and the impact of a Fire Bolt or an arrow.", "Tiempo entre el lanzamiento y el impacto de un Fire Bolt o una flecha."))
+      .addText((t) => t.setValue(String(s.impactDelay)).onChange(async (v) => { const n = Number(v); if (n >= 0 && n <= 3000) { s.impactDelay = n; await save(); } }));
+    new Setting(el).setName(L("Synthesise what's missing", "Sintetizar lo que falte")).addToggle((t) => t.setValue(s.synth).onChange(async (v) => { s.synth = v; await save(); }));
+    el.createEl("h3", { text: L("Try them", "Probar") });
+    for (const k of ELEMENTS) {
+      const have = ["buildup", "launch", "impact", "loop", null].filter((st) => p.filesFor(k, st).length).map((st) => st ?? L("single", "único"));
+      new Setting(el).setName(label(k)).setDesc(have.length ? `${L("Files", "Archivos")}: ${have.join(", ")}` : L("Synthesised", "Sintetizado"))
+        .addButton((b) => b.setButtonText(L("Area", "Área")).onClick(() => p.play(k, { big: true })))
+        .addButton((b) => b.setButtonText(L("Projectile", "Proyectil")).onClick(() => p.play(k, { bolt: true })))
+        .addButton((b) => b.setButtonText(L("Melee", "Cuerpo a cuerpo")).onClick(() => p.play(k, { melee: true })));
+    }
+  }
+}
