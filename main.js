@@ -42,7 +42,7 @@ const LABEL = {
 };
 const label = (k) => L(LABEL[k][0], LABEL[k][1]);
 const FALLBACK = { heavy: "weapon", light: "weapon", unarmed: "heavy", acid: "poison", poison: "acid", thunder: "lightning", explosion: "fire", darkness: "necrotic", buff: "healing", water: "acid", nature: "earth" };
-const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "", dice3d: true, diceGap: 900 };
+const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "", dice3d: true, diceGap: 900, autoDamage: true };
 const AUDIO_EXT = /\.(mp3|ogg|opus|wav|m4a|webm|flac)$/i;
 
 /* ── an effect's element: the JB2A file Combat+ picked, then its name, then its colour ── */
@@ -476,11 +476,22 @@ module.exports = class CombatPlusSounds extends Plugin {
         let roll;
         try { roll = await origRoll.apply(this, arguments); }
         finally { if (rec) self.dice.stop(); }
+        let shown = 0;
         if (rec && roll) {
           try {
             const card = this.settings?.caught?.find?.((x) => x.id === id) ?? { roll, spec, name, by, edge };
-            self.dice.show(t, self.dice.plan(card, rec));
+            const plan = self.dice.plan(card, rec);
+            shown = plan.length;
+            self.dice.show(t, plan);
           } catch (err) { console.warn("Combat+ VFX: dice", err); }
+        }
+        // an attack that beats the AC: its damage goes on by itself, once the dice have landed
+        if (roll && self.settings.autoDamage && spec?.kind === "attack" && typeof this.applyRoll === "function") {
+          const rows = roll.rows ?? [];
+          if (rows.some((r) => (r.outcome === "hit" || r.outcome === "crit") && r.damage > 0) && !rows.some((r) => r.outcome === "unknown")) {
+            const cp = this, wait = shown ? shown * Math.max(0, Number(self.settings.diceGap ?? 900)) + 1200 : 300;
+            window.setTimeout(() => { try { cp.applyRoll(id); } catch (err) { console.warn("Combat+ VFX: apply damage", err); } }, wait);
+          }
         }
         return roll;
       };
@@ -599,6 +610,9 @@ class SoundsTab extends PluginSettingTab {
       .addToggle((t) => t.setValue(s.dice3d).onChange(async (v) => { s.dice3d = v; await save(); }));
     new Setting(el).setName(L("Time between rolls (ms)", "Tiempo entre tiradas (ms)")).setDesc(L("When a roll has several dice throws (attack, then damage).", "Cuando hay varias tiradas seguidas (ataque y luego daño)."))
       .addText((t) => t.setValue(String(s.diceGap)).onChange(async (v) => { const n = Number(v); if (Number.isFinite(n) && n >= 0) { s.diceGap = n; await save(); } }));
+    new Setting(el).setName(L("Apply attack damage by itself", "Aplicar solo el daño de los ataques"))
+      .setDesc(L("When an attack beats the target's AC, its damage is taken off the target's HP without pressing Apply damage on Combat+'s card. Misses and targets with no AC are left alone.", "Cuando un ataque supera la CA del objetivo, el daño se le resta de los PG sin pulsar Aplicar daño en la tarjeta de Combat+. Los fallos y los objetivos sin CA se quedan como están."))
+      .addToggle((t) => t.setValue(s.autoDamage).onChange(async (v) => { s.autoDamage = v; await save(); }));
     el.createEl("h3", { text: L("Sounds", "Sonidos") });
     new Setting(el).setName(L("Sounds on", "Sonidos activados")).addToggle((t) => t.setValue(s.enabled).onChange(async (v) => { s.enabled = v; await save(); }));
     new Setting(el).setName(L("Volume", "Volumen")).addSlider((sl) => sl.setLimits(0, 1, 0.05).setValue(s.volume).setDynamicTooltip().onChange(async (v) => { s.volume = v; await save(); }));
