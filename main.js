@@ -42,7 +42,7 @@ const LABEL = {
 };
 const label = (k) => L(LABEL[k][0], LABEL[k][1]);
 const FALLBACK = { heavy: "weapon", light: "weapon", unarmed: "heavy", acid: "poison", poison: "acid", thunder: "lightning", explosion: "fire", darkness: "necrotic", buff: "healing", water: "acid", nature: "earth" };
-const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "", dice3d: true, diceGap: 900, autoDamage: true };
+const DEFAULTS = { language: "auto", enabled: true, volume: 0.7, folder: "Combat+ Sounds", synth: true, impactDelay: 450, buildup: true, maxBuildup: 900, autoDownload: true, packVersion: "", dice3d: true, diceGap: 900, autoDamage: true, concentration: true, lastingRolls: true, conc: {} };
 const AUDIO_EXT = /\.(mp3|ogg|opus|wav|m4a|webm|flac)$/i;
 
 /* ── an effect's element: the JB2A file Combat+ picked, then its name, then its colour ── */
@@ -410,12 +410,249 @@ class DiceMirror {
   }
 }
 
+/* ── Concentration and lasting areas ──
+ * Combat+ leaves lasting spells on the map but never rolls them again and knows nothing of concentration.
+ * This keeps, per caster, the concentration spell they hold (a new one drops the old), rolls a Constitution save
+ * when they take damage (DC 10 or half the damage, up to 30; 0 HP drops it outright) and takes the spell off the
+ * map when it's lost. A lasting area with a roll (Moonbeam, Spirit Guardians, Cloudkill…) rolls when it appears,
+ * when a creature enters it or the area is moved onto it, and at the start or end of a creature's turn in it, as
+ * the spell's text says. Once per creature per turn. */
+const CONC_NAMES = new Set(["bless", "bane", "hold person", "hold monster", "moonbeam", "spirit guardians", "cloudkill", "hunger of hadar", "spike growth", "sleet storm", "stinking cloud", "web", "entangle", "evard's black tentacles", "black tentacles", "flaming sphere", "call lightning", "wall of fire", "silence", "darkness", "fog cloud", "faerie fire", "hex", "hunter's mark", "heat metal", "insect plague", "incendiary cloud", "storm sphere", "sickening radiance", "fly", "haste", "slow", "hypnotic pattern", "fear", "confusion", "banishment", "polymorph", "invisibility", "greater invisibility", "shield of faith", "spiritual weapon", "concentration"]);
+const STARTS = /\b(?:starts?|begins?) (?:its|their|your) turn\b/i;
+const ENDS = /\bends? (?:its|their|your) turn\b/i;
+const ENTERS = /\benters?\b|\bmoves? into\b|\bmoves? (?:the|that|its) [\w ]{0,20}into\b|\bfirst time on a turn\b/i;
+
+class Concentration {
+  constructor(plugin) {
+    this.p = plugin;
+    this.on = new Map();        // caster token → { map, name, ids: [effect ids], at }
+    this.hp = new Map();        // map|token → hp seen last
+    this.turn = new Map();      // map → { round, order, token, key }
+    this.once = new Set();      // effect|token|turn key: rolled this turn already
+    this.inside = new Map();    // effect id → Set of tokens inside (settled)
+    this.pending = new Map();   // effect id → { sig, n }: what's inside now, waiting to settle
+    this.rules = new Map();     // spell name → { conc, start, end, enter }
+    this.busy = new Set();      // casters rolling a concentration save right now
+    for (const [k, v] of Object.entries(plugin.settings.conc ?? {})) this.on.set(k, v);
+  }
+  cp() { return this.p.app.plugins?.plugins?.["atlas-spell-effects"]; }
+  tabOf(cp, map) { try { return cp.atlasTabs().find((x) => cp.mapOf(x) === map) ?? null; } catch (e) { return null; } }
+  persist() { this.p.settings.conc = Object.fromEntries(this.on); void this.p.save(); }
+  note(text) { new Notice(`Combat+ VFX: ${text}`, 7000); }
+
+  /* what a spell does, from its SRD note (Combat+ SRD or any note named like it) or its name */
+  ruleOf(name) {
+    const raw = String(name ?? "").trim();
+    const key = raw.replace(/\s*\([^)]*\)\s*$/, "").replace(/[’`]/g, "'").toLowerCase();
+    if (this.rules.has(key)) return this.rules.get(key);
+    const r = { conc: /concentra(?:ci[oó]n|tion)/i.test(raw) || CONC_NAMES.has(key), start: false, end: false, enter: false, known: false };
+    const app = this.p.app;
+    const f = app.vault.getMarkdownFiles().find((x) => x.basename.replace(/[’`]/g, "'").toLowerCase() === key && /spell|conjuro|srd/i.test(x.path))
+      ?? app.vault.getMarkdownFiles().find((x) => x.basename.replace(/[’`]/g, "'").toLowerCase() === key);
+    if (f) {
+      const fm = app.metadataCache.getFileCache(f)?.frontmatter ?? {};
+      if (fm.concentration === true || /concentra/i.test(String(fm.duration ?? fm.duracion ?? fm["duración"] ?? ""))) r.conc = true;
+      r.file = f.path;
+    }
+    this.rules.set(key, r);
+    if (f) void app.vault.cachedRead(f).then((text) => {
+      const body = text.replace(/^---[\s\S]*?---/, "");
+      r.start = STARTS.test(body); r.end = ENDS.test(body); r.enter = ENTERS.test(body); r.known = true;
+      if (/\*\*Duration:\*\*\s*Concentration|Duraci[oó]n:?\**\s*Concentraci/i.test(body)) r.conc = true;
+    }).catch(() => {});
+    return r;
+  }
+  /** when the text gave nothing: the 2024 wording most lasting damage areas share (enters, ends its turn there) */
+  triggers(name) {
+    const r = this.ruleOf(name);
+    return r.known && (r.start || r.end || r.enter) ? r : { start: false, end: true, enter: true };
+  }
+
+  /** Before Combat+ takes it: a concentration area cast from a statblock line (no duration there, so Combat+ thinks
+   * it's instant) stays on the map as a lasting spell. Its first roll then comes from onCast. */
+  prepare(e) {
+    if (!e || e.lasting || e.on || e.bolt || e.outline || e.shape === "wall" || !(e.size > 0) || String(e.id).startsWith("preview")) return;
+    if (!this.p.settings.lastingRolls && !this.p.settings.concentration) return;
+    if (!(e.rollBy ?? e.caster) || !this.ruleOf(e.name).conc) return;
+    e.lasting = true;
+  }
+  /* ── a spell was cast (Combat+'s cast(), after it ran) ── */
+  onCast(e) {
+    const cp = this.cp();
+    if (!cp || !e || e.id === "preview" || String(e.id).startsWith("preview")) return;
+    const by = e.rollBy ?? e.caster;
+    if (this.p.settings.concentration && by && e.lasting && this.ruleOf(e.name).conc) this.hold(by, e.map, e.name, e.id);
+    if (this.p.settings.lastingRolls && e.lasting && e.roll && !e.on && !e.bolt && e.shape !== "wall") {
+      // when it appears: everyone in it rolls now (Combat+ only rolls instant areas)
+      window.setTimeout(() => {
+        const t = this.tabOf(cp, e.map);
+        if (!t || !cp.effects?.some((x) => x.id === e.id)) return;
+        const ids = this.insideNow(cp, t, e);
+        this.inside.set(e.id, new Set(ids));
+        this.roll(cp, t, e, ids, L("appears", "aparece"));
+      }, 700);
+    }
+  }
+  /** a targeted spell (Hold Person on one creature) rolled: it's held too, with no area of its own */
+  onRoll(t, name, by) {
+    const cp = this.cp();
+    if (!cp || !by || !this.p.settings.concentration || !this.ruleOf(name).conc) return;
+    let map; try { map = cp.mapOf(t); } catch (e) { return; }
+    this.hold(by, map, name, null);
+  }
+  hold(by, map, name, effectId) {
+    const had = this.on.get(by);
+    const same = had && had.name === name && had.map === map && Date.now() - had.at < 4000;
+    if (same) { if (effectId && !had.ids.includes(effectId)) had.ids.push(effectId); this.persist(); return; }
+    if (had) this.drop(by, L(`casts ${name}`, `lanza ${name}`));
+    this.on.set(by, { map, name, ids: effectId ? [effectId] : [], at: Date.now() });
+    this.hp.delete(`${map}|${by}`);
+    const cp = this.cp(), t = cp && this.tabOf(cp, map);
+    const who = t ? this.nameOf(t, by) : "";
+    this.note(L(`${who} is concentrating on ${name}.`, `${who} se concentra en ${name}.`));
+    this.persist();
+  }
+  /** concentration lost: the spell's effects come off the map */
+  drop(by, why) {
+    const had = this.on.get(by);
+    if (!had) return;
+    this.on.delete(by);
+    const cp = this.cp(), t = cp && this.tabOf(cp, had.map);
+    const live = (cp?.effects ?? []).filter((x) => had.ids.includes(x.id) || (x.map === had.map && x.name === had.name && (x.caster === by || x.rollBy === by) && x.lasting));
+    const ids = live.map((x) => x.id);
+    if (ids.length && typeof cp.endMany === "function") {
+      const measures = live.map((x) => x.measure).filter(Boolean);
+      try { cp.endMany(ids); } catch (e) { console.warn("Combat+ VFX: end spell", e); }
+      // Combat+'s own Atlas areas go with their spell; if one stays behind, it goes too
+      window.setTimeout(() => {
+        try {
+          const st = t?.store?.getState?.();
+          const left = measures.filter((m) => st?.objects?.measures?.[m] && cp.settings?.areas?.[m]?.mine);
+          if (left.length && typeof st.removeObjects === "function") st.removeObjects(left);
+        } catch (e) {}
+      }, 400);
+    }
+    for (const id of ids) { this.inside.delete(id); this.pending.delete(id); }
+    const who = t ? this.nameOf(t, by) : "";
+    this.note(L(`${who} loses concentration on ${had.name}${why ? ` (${why})` : ""}.`, `${who} pierde la concentración en ${had.name}${why ? ` (${why})` : ""}.`));
+    this.persist();
+  }
+  nameOf(t, id) {
+    const st = t.store?.getState?.();
+    return st?.objects?.tokens?.[id]?.name ?? (st?.initiative?.entries ?? []).find((x) => x.tokenId === id)?.name ?? "?";
+  }
+  hpOf(st, id) {
+    const k = st?.objects?.tokens?.[id];
+    const v = k?.resources?.hp?.current ?? k?.hp?.current ?? (st?.initiative?.entries ?? []).find((x) => x.tokenId === id)?.hp?.current;
+    return typeof v === "number" ? v : undefined;
+  }
+
+  /* ── every half second: damage taken, turns, creatures in areas ── */
+  tick() {
+    const cp = this.cp();
+    if (!cp || typeof cp.atlasTabs !== "function") return;
+    let tabs; try { tabs = cp.atlasTabs(); } catch (e) { return; }
+    for (const t of tabs) {
+      const st = t.store?.getState?.();
+      if (!st) continue;
+      let map; try { map = cp.mapOf(t); } catch (e) { continue; }
+      if (this.p.settings.concentration) this.watchHp(cp, t, st, map);
+      if (this.p.settings.lastingRolls) { this.watchTurn(cp, t, st, map); this.watchAreas(cp, t, map); }
+    }
+    // spells ended by hand in Combat+: the concentration goes with them
+    for (const [by, c] of this.on) if (c.ids.length && !(cp.effects ?? []).some((x) => c.ids.includes(x.id))) { this.on.delete(by); this.persist(); }
+  }
+  watchHp(cp, t, st, map) {
+    for (const [by, c] of this.on) {
+      if (c.map !== map) continue;
+      const now = this.hpOf(st, by), k = `${map}|${by}`, was = this.hp.get(k);
+      if (now === undefined) continue;
+      this.hp.set(k, now);
+      if (was === undefined || now >= was) continue;
+      if (now <= 0) { this.drop(by, L("dropped to 0 HP", "cae a 0 PG")); continue; }
+      void this.save(cp, t, by, was - now);
+    }
+  }
+  async save(cp, t, by, dmg) {
+    const c = this.on.get(by);
+    if (!c) return;
+    const dc = Math.min(30, Math.max(10, Math.floor(dmg / 2)));
+    let bonus = 0;
+    try { const s = await cp.statsOfToken(t, by); bonus = s?.saves?.con ?? s?.mods?.con ?? 0; } catch (e) {}
+    const label = L(`Concentration (${c.name}) · DC ${dc}`, `Concentración (${c.name}) · CD ${dc}`);
+    const formula = `1d20${bonus ? (bonus > 0 ? `+${bonus}` : `${bonus}`) : ""}`;
+    let total;
+    try {
+      const tool = t.view?.serviceManager?.getToolController?.()?.getDiceTool?.();
+      const tok = t.store.getState()?.objects?.tokens?.[by];
+      const res = tool?.rollDice?.(formula, { type: "statblock", cpvfx: true, tokenId: by, statblockPath: tok?.statblockPath, tokenName: tok?.name, tokenImagePath: tok?.imagePath, abilityName: label });
+      const r = res && typeof res.then === "function" ? await res : res;
+      if (typeof r?.total === "number") total = r.total;
+    } catch (e) { console.warn("Combat+ VFX: concentration roll", e); }
+    if (total === undefined) total = Math.floor(Math.random() * 20) + 1 + bonus;
+    const gap = this.p.settings.dice3d ? 1600 : 0;
+    window.setTimeout(() => {
+      if (!this.on.has(by)) return;
+      if (total >= dc) this.note(L(`${this.nameOf(t, by)} keeps concentrating on ${c.name}: ${total} vs DC ${dc}.`, `${this.nameOf(t, by)} mantiene la concentración en ${c.name}: ${total} contra CD ${dc}.`));
+      else this.drop(by, L(`${total} vs DC ${dc}`, `${total} contra CD ${dc}`));
+    }, gap);
+  }
+  watchTurn(cp, t, st, map) {
+    const ini = st.initiative;
+    const cur = ini?.isActive !== false ? (ini?.entries ?? []).find((x) => x.isActive) : null;
+    const round = typeof ini?.round === "number" ? ini.round : 0;
+    if (!cur) { this.turn.delete(map); return; }
+    const now = { round, order: cur.order ?? 0, token: cur.tokenId, key: `${round}|${cur.id}` };
+    const was = this.turn.get(map);
+    this.turn.set(map, now);
+    if (!was || was.key === now.key) return;
+    const forward = now.round > was.round || (now.round === was.round && now.order > was.order) || (now.order < was.order && now.round >= was.round);
+    if (!forward) return;
+    for (const e of this.areas(cp, map)) {
+      const r = this.triggers(e.name);
+      const ids = r.end || r.start ? this.insideNow(cp, t, e) : [];
+      if (r.end && was.token && ids.includes(was.token)) this.roll(cp, t, e, [was.token], L("end of turn", "final del turno"), was.key);
+      if (r.start && now.token && ids.includes(now.token)) this.roll(cp, t, e, [now.token], L("start of turn", "inicio del turno"));
+    }
+  }
+  watchAreas(cp, t, map) {
+    if (cp.dragging || cp.placing) return;
+    for (const e of this.areas(cp, map)) {
+      const ids = this.insideNow(cp, t, e), sig = ids.slice().sort().join(",");
+      const p = this.pending.get(e.id);
+      if (!p || p.sig !== sig) { this.pending.set(e.id, { sig, n: 1 }); continue; }
+      if (++p.n !== 2) continue; // settled for a moment (a token dropped, the area let go)
+      const had = this.inside.get(e.id);
+      this.inside.set(e.id, new Set(ids));
+      if (!had) continue;
+      const came = ids.filter((id) => !had.has(id));
+      if (came.length && this.triggers(e.name).enter) this.roll(cp, t, e, came, L("enters", "entra"));
+    }
+    for (const id of [...this.inside.keys()]) if (!(cp.effects ?? []).some((x) => x.id === id)) { this.inside.delete(id); this.pending.delete(id); }
+  }
+  areas(cp, map) { return (cp.effects ?? []).filter((e) => e.map === map && e.lasting && e.roll && !e.on && !e.bolt && e.shape !== "wall" && !String(e.id).startsWith("preview")); }
+  insideNow(cp, t, e) { try { return (cp.insideOf(t, e) ?? []).filter((id) => id !== e.token); } catch (err) { return []; } }
+  /** one roll card for these creatures, once each per turn */
+  roll(cp, t, e, ids, why, turnKey) {
+    const tk = turnKey ?? this.turn.get(e.map)?.key ?? `free:${Math.floor(Date.now() / 6000)}`;
+    const fresh = ids.filter((id) => !this.once.has(`${e.id}|${id}|${tk}`));
+    if (!fresh.length || typeof cp.rollOn !== "function" || !cp.settings?.rolling) return;
+    for (const id of fresh) this.once.add(`${e.id}|${id}|${tk}`);
+    if (this.once.size > 500) this.once = new Set([...this.once].slice(-200));
+    const by = e.rollBy ?? e.caster;
+    const id = `cpvfx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    void cp.rollOn(t, id, `${e.name} · ${why}`, e.roll, fresh, by);
+  }
+}
+
 module.exports = class CombatPlusSounds extends Plugin {
   async onload() {
     this.settings = Object.assign({}, DEFAULTS, await this.loadData());
     LANG = detectLang(this.settings.language);
     this.synth = new Synth();
     this.dice = new DiceMirror(this);
+    this.conc = new Concentration(this);
+    this.registerInterval(window.setInterval(() => { try { this.conc.tick(); } catch (err) { console.warn("Combat+ VFX: concentration", err); } }, 500));
     this.heard = new Map();
     this.buffers = new Map(); // path → AudioBuffer
     this.addSettingTab(new SoundsTab(this.app, this));
@@ -496,6 +733,7 @@ module.exports = class CombatPlusSounds extends Plugin {
             window.setTimeout(() => { try { cp.applyRoll(id); } catch (err) { console.warn("Combat+ VFX: apply damage", err); } }, wait);
           }
         }
+        try { self.conc.onRoll(t, name, by); } catch (err) { console.warn("Combat+ VFX: concentration", err); }
         return roll;
       };
       rollWrapped.__cpsWrapped = true; rollWrapped.__cpsOrig = origRoll;
@@ -503,9 +741,13 @@ module.exports = class CombatPlusSounds extends Plugin {
     }
     const wrapped = function (e) {
       let wait = 0;
+      try { self.conc.prepare(e); } catch (err) { console.warn("Combat+ VFX: concentration", err); }
       try { wait = self.onCast(e); } catch (err) { console.warn("Combat+ VFX:", err); }
-      if (wait > 0) { window.setTimeout(() => { try { orig.call(this, e); } catch (err) { console.error(err); } }, wait); return; }
-      return orig.apply(this, arguments);
+      const after = () => window.setTimeout(() => { try { self.conc.onCast(e); } catch (err) { console.warn("Combat+ VFX: concentration", err); } }, 50);
+      if (wait > 0) { window.setTimeout(() => { try { orig.call(this, e); } catch (err) { console.error(err); } after(); }, wait); return; }
+      const out = orig.apply(this, arguments);
+      after();
+      return out;
     };
     wrapped.__cpsWrapped = true; wrapped.__cpsOrig = orig;
     cp.cast = wrapped; this.target = cp;
@@ -618,6 +860,13 @@ class SoundsTab extends PluginSettingTab {
     new Setting(el).setName(L("Apply damage by itself", "Aplicar el daño solo"))
       .setDesc(L("Attacks that beat the target's AC and saving-throw spells (full damage on a fail, half on a save) take the damage off the targets' HP without pressing Apply damage on Combat+'s card. Misses and targets with no AC or save bonus are left alone.", "Los ataques que superan la CA y los conjuros de salvación (daño entero si fallan, la mitad si salvan) restan los PG sin pulsar Aplicar daño en la tarjeta de Combat+. Los fallos y los objetivos sin CA o sin salvación se quedan como están."))
       .addToggle((t) => t.setValue(s.autoDamage).onChange(async (v) => { s.autoDamage = v; await save(); }));
+    el.createEl("h3", { text: L("Concentration and lasting spells", "Concentración y conjuros que duran") });
+    new Setting(el).setName(L("Keep track of concentration", "Llevar la concentración"))
+      .setDesc(L("A caster holds one concentration spell (a new one ends the old). When they take damage they roll a Constitution save with Atlas' dice (DC 10 or half the damage, up to 30), and at 0 HP or on a failed save the spell comes off the map.", "Cada lanzador mantiene un conjuro de concentración (uno nuevo acaba con el anterior). Al recibir daño tira salvación de Constitución con los dados de Atlas (CD 10 o la mitad del daño, hasta 30); a 0 PG o si falla, el conjuro se quita del mapa."))
+      .addToggle((t) => t.setValue(s.concentration).onChange(async (v) => { s.concentration = v; await save(); }));
+    new Setting(el).setName(L("Roll lasting areas again", "Volver a tirar las áreas que duran"))
+      .setDesc(L("Moonbeam, Spirit Guardians, Cloudkill…: they roll when they appear, when a creature enters them or the area is moved onto it, and at the start or end of a creature's turn inside, as the spell says. Once per creature per turn.", "Rayo de luna, Espíritus guardianes, Nube aniquiladora…: tiran al aparecer, cuando una criatura entra o se mueve el área encima, y al inicio o final del turno de quien esté dentro, según diga el conjuro. Una vez por criatura y turno."))
+      .addToggle((t) => t.setValue(s.lastingRolls).onChange(async (v) => { s.lastingRolls = v; await save(); }));
     el.createEl("h3", { text: L("Sounds", "Sonidos") });
     new Setting(el).setName(L("Sounds on", "Sonidos activados")).addToggle((t) => t.setValue(s.enabled).onChange(async (v) => { s.enabled = v; await save(); }));
     new Setting(el).setName(L("Volume", "Volumen")).addSlider((sl) => sl.setLimits(0, 1, 0.05).setValue(s.volume).setDynamicTooltip().onChange(async (v) => { s.volume = v; await save(); }));
