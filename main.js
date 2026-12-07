@@ -22,6 +22,9 @@ function detectLang(pref) {
   if (pref === "en" || pref === "es") return pref;
   let l = "";
   try { l = window.localStorage.getItem("language") || ""; } catch (e) {}
+  try { if (!l) l = document.documentElement.lang || ""; } catch (e) {}
+  try { if (!l) l = require("obsidian").moment?.locale?.() || ""; } catch (e) {}
+  try { if (!l) l = navigator.language || ""; } catch (e) {}
   return /^es/i.test(l) ? "es" : "en";
 }
 const L = (en, es) => (LANG === "es" ? es : en);
